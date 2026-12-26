@@ -155,6 +155,7 @@ QJsonObject NativeHud::onboardingLoginState() const {
     QJsonObject login{{"provider", music.provider},
                       {"name", music.providerName()},
                       {"hint", registry.text(music.provider, "loginHint")},
+                      {"deviceNotice", registry.text(music.provider, "deviceNotice")},
                       {"variants", variants},
                       {"methods", methods},
                       {"qr", isQr},
@@ -175,7 +176,6 @@ QJsonObject NativeHud::onboardingLoginState() const {
             }
         }
         login["image"] = m_onboardingImageUrl;
-        login["deviceNotice"] = registry.text(music.provider, "deviceNotice");
         login["canRegenerate"] = music.canRegenerateLogin();
         login["retrySeconds"] = music.loginRetrySeconds();
     }

@@ -467,18 +467,29 @@ void NativeHud::loginPanel(double x, double y, double width) {
     }
     const auto methodDescriptor = registry.loginMethod(music.provider, music.loginMethod);
     const auto type = methodDescriptor["type"].toString();
+    const auto notice = registry.text(music.provider, "deviceNotice");
+    const auto drawDeviceNotice = [&](double noticeY) {
+        if (notice.isEmpty()) {
+            return 0;
+        }
+        if (m_contentSink) {
+            m_contentSink->text(notice);
+            return 1;
+        }
+        const auto lines = m_glyphs->wrap(notice, width - 106, 13);
+        const double lineStep = 18. * textScale();
+        for (int index = 0; index < lines.size(); ++index) {
+            text(lines.at(index), x + 53, noticeY + index * lineStep, 13);
+        }
+        return int(lines.size());
+    };
+    double statusY = y + 600.;
     if (type == "qr" || (type.isEmpty() && (music.loginMethod == "qr" || music.loginMethod == "wechat"))) {
         const double qrSize = stackedRows ? 220. : 240.;
         const double qrY = stackedRows ? y + 298. : y + 260.;
         const double noticeY = stackedRows ? y + 528. : y + 520.;
         image(music.qr, x + width / 2 - qrSize / 2., qrY, qrSize, qrSize);
-        const auto notice = ProviderRegistry::instance().text(music.provider, "deviceNotice");
-        if (!notice.isEmpty()) {
-            const auto lines = m_glyphs->wrap(notice, width - 106, 13);
-            for (int index = 0; index < lines.size(); ++index) {
-                text(lines.at(index), x + 53, noticeY + index * 18, 13);
-            }
-        }
+        drawDeviceNotice(noticeY);
         if (music.canRegenerateLogin()) {
             button("重新生成二维码", x + 53, y + 626, 260, 40, "music:qr", 15);
         } else {
@@ -492,12 +503,19 @@ void NativeHud::loginPanel(double x, double y, double width) {
             m_contentSink->field("account", "手机号码（中国大陆）");
             m_contentSink->field("captcha", "短信验证码");
             m_contentSink->field("submit", "登录");
+            drawDeviceNotice(0);
+        } else {
+            text("手机号码（中国大陆）", x + 53, stackedRows ? y + 292 : y + 278, 14);
+            text("短信验证码", x + 53, y + 391, 14);
+            text("按 ENTER 登录", x + 53, y + 532, 12);
+            const double noticeY = y + 556.;
+            const int noticeLines = drawDeviceNotice(noticeY);
+            if (noticeLines > 0) {
+                statusY = std::max(statusY, noticeY + noticeLines * 18. * textScale() + 10.);
+            }
         }
-        text("手机号码（中国大陆）", x + 53, stackedRows ? y + 292 : y + 278, 14);
-        text("短信验证码", x + 53, y + 391, 14);
-        text("按 ENTER 登录", x + 53, y + 532, 12);
     }
-    limited(music.loginStatus, x + 53, y + 600, 15, width - 106);
+    limited(music.loginStatus, x + 53, statusY, 15, width - 106);
     button("本轮跳过账号验证", x + 53, y + 709, 350, 45, "close-modal", 16);
     text("凭据仅保存至本机钥匙串，不读取官方 App 的登录信息。", x + 53, y + 785, 11);
 }

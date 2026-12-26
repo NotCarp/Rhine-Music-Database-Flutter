@@ -145,8 +145,10 @@ Item {
             panel.lastAction = ""
             panel.submitted = ""
             panel.codeRequest = ""
+            const deviceNotice = "账号仅限 7 天内在最多 5 台设备登录"
             const login = {
                 name: "测试平台",
+                deviceNotice: deviceNotice,
                 variants: [{id: "main", label: "主站", selected: true}],
                 methods: [
                     {id: "qr", label: "二维码登录", selected: false},
@@ -161,6 +163,7 @@ Item {
             tryCompare(guide, "sliding", false, 2000)
             verify(findButton(guide, "手机验证码"))
             verify(findButton(guide, "主站"))
+            verify(findText(guide, deviceNotice))
             const send = findButton(guide, "发送验证码")
             verify(send && !send.enabled)
             const inputs = findInputs(guide, [])
@@ -185,7 +188,12 @@ Item {
             // Wait for the SMS column to collapse and the QR button to be laid out.
             const regenerate = findButton(guide, "重新生成二维码")
             tryVerify(() => regenerate && regenerate.visible && regenerate.enabled)
+            verify(findText(guide, deviceNotice))
             click("重新生成二维码", "music:qr")
+            panel.state = {loginMethod: "sms", onboarding: {
+                page: "platform", community: true, desktop: true,
+                login: Object.assign({}, login, {qr: false, deviceNotice: ""})}}
+            tryVerify(() => !findText(guide, deviceNotice))
         }
 
         function test_builtin_platforms() {
