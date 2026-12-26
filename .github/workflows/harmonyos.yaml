@@ -220,7 +220,7 @@ jobs:
           set -euo pipefail
           {
             for module in qtbase qtdeclarative qtmultimedia qtsvg qtshadertools; do
-              echo "$module $(git -C third_party/qt/$module rev-parse HEAD)"
+              echo "$module $(git rev-parse HEAD:third_party/qt/$module)"
             done
             sha256sum \
               scripts/build-qt-ohos.cjs \
@@ -333,7 +333,7 @@ jobs:
           set -euo pipefail
           {
             for module in qtbase qtdeclarative qtmultimedia qtsvg qtshadertools; do
-              echo "$module $(git -C third_party/qt/$module rev-parse HEAD)"
+              echo "$module $(git rev-parse HEAD:third_party/qt/$module)"
             done
             sha256sum \
               scripts/build-qt-ohos.cjs \
@@ -377,7 +377,7 @@ jobs:
             output/ohos-work/home/.hvigor
             third_party/ohos/flutter/bin/cache
             third_party/ohos/flutter/packages/flutter_tools/.dart_tool
-          key: harmonyos-flutter-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pubspec.lock', 'scripts/ohos-deps.cjs', '.gitmodules') }}
+          key: harmonyos-flutter-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pubspec.lock', 'scripts/ohos-deps.cjs', 'scripts/build-flutter-ohos.cjs', 'scripts/install-ohos-ci-toolchain.cjs', '.gitmodules') }}
 
       - name: Precache OHOS Flutter engine artifacts on cold cache
         shell: bash
@@ -420,6 +420,10 @@ jobs:
             "libs/${abi}/libflutter.so" \
             "libs/${abi}/libRhineMusicDatabase.so" \
             "libs/${abi}/libnode.so.137" \
+            "libs/${abi}/libc++_shared.so" \
+            "libs/${abi}/libqohos.so" \
+            "libs/${abi}/librhine_node.so" \
+            "resources/rawfile/qml/Main.qml" \
             "resources/rawfile/MusicBridge/worker.cjs" \
             "resources/rawfile/MusicBridge/ios-runtime.cjs"; do
             if ! grep -qx "$required" <<< "$entries"; then
@@ -432,7 +436,7 @@ jobs:
           else
             grep -qx "libs/${abi}/libapp.so" <<< "$entries"
           fi
-          if grep -Eq '^META-INF/.*\.(RSA|DSA|EC|SF)$' <<< "$entries"; then
+          if grep -Eqi '^(META-INF/.*\.(RSA|DSA|EC|SF)|CERT\.|SIGNATURE|.*\.p7b$)' <<< "$entries"; then
             echo "::error::Unsigned HAP unexpectedly contains a signature block"
             exit 1
           fi

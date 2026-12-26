@@ -56,7 +56,8 @@ function requirePath(file, hint) {
     }
 }
 
-function ohosEnvironment() {
+function ohosEnvironment(options = {}) {
+    const { contractOnly = false } = options;
     const toolRoot = harmonyRoot ? path.join(harmonyRoot, 'tool') : '';
     const nodeHome = process.env.DEVECO_NODE_HOME || (toolRoot ? path.join(toolRoot, 'node') : '');
     const javaHome = process.env.JAVA_HOME || (toolRoot ? path.join(toolRoot, 'jre') : '');
@@ -113,29 +114,42 @@ function ohosEnvironment() {
     // OHPM keeps its mtime/lock database under os.homedir()/.ohpm, not
     // OHPM_HOME. Run it in a workspace-scoped HOME so build caches never
     // touch a read-only or shared user home.
-    return {
+    const pathEntries = [
+        path.join(flutterOhos, 'bin'),
+        contractOnly ? '' : harmonyRoot ? path.join(harmonyRoot, 'bin') : '',
+        contractOnly ? '' : hdc ? path.dirname(hdc) : '',
+        contractOnly ? '' : nodeHome ? path.join(nodeHome, 'bin') : '',
+        contractOnly ? '' : javaHome ? path.join(javaHome, 'bin') : '',
+        process.env.PATH || '',
+    ];
+    const env = {
         ...process.env,
         HOME: ohosHome,
         USERPROFILE: ohosHome,
         HVIGOR_USER_HOME: path.join(ohosHome, '.hvigor'),
-        HOS_SDK_HOME: sdkHome,
-        DEVECO_SDK_HOME: sdkHome,
-        OHOS_SDK_HOME: sdkHome ? path.join(sdkHome, 'default', 'openharmony') : '',
-        DEVECO_NODE_HOME: nodeHome,
-        JAVA_HOME: javaHome,
-        OHPM_HOME: process.env.OHPM_HOME || (harmonyRoot ? path.join(harmonyRoot, 'ohpm') : ''),
-        HVIGOR_HOME: process.env.HVIGOR_HOME || (harmonyRoot ? path.join(harmonyRoot, 'hvigor') : ''),
-        PATH: [
-            path.join(flutterOhos, 'bin'),
-            harmonyRoot ? path.join(harmonyRoot, 'bin') : '',
-            hdc ? path.dirname(hdc) : '',
-            nodeHome ? path.join(nodeHome, 'bin') : '',
-            javaHome ? path.join(javaHome, 'bin') : '',
-            process.env.PATH || '',
-        ]
-            .filter(Boolean)
-            .join(':'),
+        PATH: pathEntries.filter(Boolean).join(':'),
     };
+    if (!contractOnly) {
+        env.HOS_SDK_HOME = sdkHome;
+        env.DEVECO_SDK_HOME = sdkHome;
+        env.OHOS_SDK_HOME = sdkHome ? path.join(sdkHome, 'default', 'openharmony') : '';
+        env.DEVECO_NODE_HOME = nodeHome;
+        env.JAVA_HOME = javaHome;
+        env.OHPM_HOME = process.env.OHPM_HOME || (harmonyRoot ? path.join(harmonyRoot, 'ohpm') : '');
+        env.HVIGOR_HOME = process.env.HVIGOR_HOME || (harmonyRoot ? path.join(harmonyRoot, 'hvigor') : '');
+    } else {
+        // Pure-Dart contract tests do not invoke Hvigor or package a HAP.
+        // OHOS Flutter treats an explicitly present HOS_SDK_HOME as a hard
+        // SDK requirement, so a clean CI runner must not receive it here.
+        delete env.HOS_SDK_HOME;
+        delete env.DEVECO_SDK_HOME;
+        delete env.OHOS_SDK_HOME;
+        delete env.DEVECO_NODE_HOME;
+        delete env.JAVA_HOME;
+        delete env.OHPM_HOME;
+        delete env.HVIGOR_HOME;
+    }
+    return env;
 }
 
 function prepareResources() {

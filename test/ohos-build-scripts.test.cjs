@@ -250,10 +250,14 @@ test('OHOS test runner snapshots and restores pubspec files in finally', () => {
         /finally \{\s+fs\.writeFileSync\(generatedPluginsFile, generatedPluginsBackup\);\s+\/\/ `pub get` may refresh content-hashes[\s\S]*fs\.writeFileSync\(pubspec, pubspecBackup\);\s+fs\.writeFileSync\(pubspecLock, pubspecLockBackup\);/,
     );
     assert.match(source, /const online = process\.argv\.includes\('--online'\);/);
+    assert.match(source, /ohosEnvironment\(\{ contractOnly: online \}\);/);
     assert.match(
         source,
         /if \(online\) \{[\s\S]*run\(\['pub', 'get'\], env\);[\s\S]*ohosDeps\.buildOverrides\(\);/,
     );
+    const buildSource = fs.readFileSync(path.join(root, 'scripts', 'build-flutter-ohos.cjs'), 'utf8');
+    assert.match(buildSource, /contractOnly \? '' : harmonyRoot \? path\.join\(harmonyRoot, 'bin'\) : ''/);
+    assert.match(buildSource, /contractOnly \? '' : hdc \? path\.dirname\(hdc\) : ''/);
 });
 
 test('HarmonyOS CI workflow covers both modes, both architectures and unsigned artifacts', () => {
@@ -274,6 +278,8 @@ test('HarmonyOS CI workflow covers both modes, both architectures and unsigned a
     assert.match(workflow, /npm run build:flutter:ohos -- --online/);
     assert.match(workflow, /ohos-arm64-release\/arm64_v8a_release\.har/);
     assert.match(workflow, /ohos-x64-release\/x86_64_release\.har/);
+    assert.match(workflow, /git rev-parse HEAD:third_party\/qt\/\$module/);
+    assert.doesNotMatch(workflow, /git -C third_party\/qt\/\$module rev-parse HEAD/);
     assert.match(workflow, /perl/);
     assert.match(workflow, /RHINE_HOST_QT:\s*\$\{\{\s*env\.QT_ROOT_DIR\s*\}\}/);
     assert.match(workflow, /third_party\/ohos\/flutter/);
@@ -285,6 +291,11 @@ test('HarmonyOS CI workflow covers both modes, both architectures and unsigned a
     );
     assert.match(workflow, /hap=build\/ohos\/hap\/entry-default-unsigned\.hap[\s\S]*unzip -Z1 "\$hap"/);
     assert.match(workflow, /META-INF\/.*RSA/);
+    assert.match(workflow, /CERT\\.\|SIGNATURE/);
+    assert.match(workflow, /libc\+\+_shared\.so/);
+    assert.match(workflow, /libqohos\.so/);
+    assert.match(workflow, /librhine_node\.so/);
+    assert.match(workflow, /resources\/rawfile\/qml\/Main\.qml/);
     assert.doesNotMatch(workflow, /downloads\.example\.invalid/);
 });
 

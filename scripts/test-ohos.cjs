@@ -33,7 +33,9 @@ function run(args, env) {
     }
 }
 
-const env = ohosEnvironment();
+// `--online` is the clean-CI contract path: it only runs the pure Dart OHOS
+// platform tests and must not require a HarmonyOS SDK/Hvigor installation.
+const env = ohosEnvironment({ contractOnly: online });
 const generatedPluginsBackup = fs.readFileSync(generatedPluginsFile);
 const pubspecBackup = fs.readFileSync(pubspec);
 const pubspecLockBackup = fs.readFileSync(pubspecLock);
