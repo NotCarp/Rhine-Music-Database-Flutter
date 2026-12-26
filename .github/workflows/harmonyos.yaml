@@ -175,6 +175,7 @@ jobs:
         with:
           path: output/toolchains/harmonyos/command-line-tools
           key: harmonyos-command-line-tools-${{ runner.os }}-${{ runner.arch }}-26.0.1.450-${{ env.RHINE_OHOS_COMMAND_LINE_TOOLS_SHA256 }}
+          fail-on-cache-miss: true
 
       - name: Check out Qt sources
         shell: bash
@@ -288,6 +289,7 @@ jobs:
         with:
           path: output/toolchains/harmonyos/command-line-tools
           key: harmonyos-command-line-tools-${{ runner.os }}-${{ runner.arch }}-26.0.1.450-${{ env.RHINE_OHOS_COMMAND_LINE_TOOLS_SHA256 }}
+          fail-on-cache-miss: true
 
       - name: Check out HarmonyOS build submodules
         shell: bash
@@ -367,6 +369,7 @@ jobs:
             output/dependencies/node-ohos/${{ steps.abi.outputs.abi }}
             output/dependencies/node-addon-api
           key: harmonyos-deps-${{ runner.os }}-${{ matrix.arch }}-qt6.12.1-${{ steps.cache-keys.outputs.keyable }}
+          fail-on-cache-miss: true
 
       - name: Restore Flutter OHOS caches
         uses: actions/cache@v4
