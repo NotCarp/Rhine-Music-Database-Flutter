@@ -4,7 +4,9 @@ HarmonyOS 是同一工作树的第三条本地构建路径，面向手机/平板
 **一个未签名 HAP**：同一应用内，Flutter 负责模式选择与行动模式（LiteMode），
 Qt 6.12 的 OHOS QPA/Quick 负责驻派模式（FullMode）的 3D 场景、响应式 HUD、
 本地/HUD 业务和 QML 前端，Node 插件运行时在同一进程中加载 `libnode.so`。
-本阶段不做 CI，只支持本地 `npm run` 构建。
+本地构建走 `npm run build:flutter:ohos`；GitHub Actions 的
+`.github/workflows/harmonyos.yaml` 会覆盖 arm64/x64 的 Debug 与 Release
+未签名 HAP 构建，仅执行构建与契约校验，不运行 HarmonyOS 模拟器。
 
 ## 1. 当前支持范围
 
@@ -91,6 +93,28 @@ npm run build:flutter:ohos -- --debug --arch=x64
 
 `--flutter-only` 只重打模式选择/LiteMode 的 Flutter HAP，复用已 staging 的 Qt
 库，**不能**用于改过 Qt/C++ 或 native 依赖后的正式验证。
+
+### GitHub Actions 构建
+
+`.github/workflows/harmonyos.yaml` 的四个 job 依次完成：
+
+- `contract`：安装 npm 依赖并运行 `test/ohos-build-scripts.test.cjs` 与
+  OHOS Flutter 契约测试，不等待 SDK 工具链下载。
+- `toolchain`：按固定的 `26.0.1.450` 版本和官方包 SHA-256 下载 HarmonyOS
+  Command Line Tools，解压时剔除 emulator、previewer、HMS 和 IDE 辅助工具，
+  仅缓存构建所需的 SDK、hvigor、ohpm、Node 和 JRE；元数据下载地址绑定到公开版本清单，允许
+  通过仓库变量 `RHINE_OHOS_COMMAND_LINE_TOOLS_METADATA_URL` 覆盖。
+- `native-deps`：按 `arm64`/`x64` 矩阵构建一次 OpenSSL、Node 与 Qt OHOS kit，
+  执行 `npm run build:node:ohos`、`npm run build:openssl:ohos` 和
+  `npm run build:qt:ohos`，避免 Debug/Release 重复冷编译和缓存写入竞争。
+- `build`：矩阵为 `arm64`/`x64` × `debug`/`release`，复用缓存的 Qt/OpenSSL/Node
+  依赖，执行 `npm run build:flutter:ohos`，校验目标 ABI、Flutter/MusicBridge
+  文件及不存在签名字段，最后上传未签名 HAP artifact：
+  `RMD-harmonyos-<arch>-<mode>-unsigned`。
+
+CI 缓存分为工具链、Qt/OpenSSL/Node 依赖和 Flutter pub cache 三层，均只保存
+本地生成物到 `output/`，不提交二进制，也不修改第三方子模块。当前工作流只在
+GitHub 托管 runner 上构建；本地仍可用下面的 `npm run` 命令复现相同制作流程。
 
 ## 4. 签名策略
 

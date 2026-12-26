@@ -1,10 +1,12 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { spawnSync } = require('node:child_process');
 
 const root = path.resolve(__dirname, '..');
 const ohosDeps = require('../scripts/ohos-deps.cjs');
@@ -69,18 +71,29 @@ test('OHOS JNI package patch is deterministic and reusable', (t) => {
 
 test('OHOS build script exposes HAP verification helpers', () => {
     const source = fs.readFileSync(path.join(root, 'scripts', 'build-flutter-ohos.cjs'), 'utf8');
-    assert.match(source, /if \(debug\) \{\s+required\.push\('resources\/rawfile\/flutter_assets\/kernel_blob\.bin'\);/s);
+    assert.match(
+        source,
+        /if \(debug\) \{\s+required\.push\('resources\/rawfile\/flutter_assets\/kernel_blob\.bin'\);/s,
+    );
     assert.match(source, /required\.push\(`libs\/\$\{archDir\}\/libapp\.so`\);/);
     assert.match(source, /HAP unexpectedly contains signing metadata/);
     assert.match(source, /resources\/rawfile\/qml\/Main\.qml/);
+    assert.match(source, /RHINE_HOST_QT \|\| process\.env\.QT_ROOT_DIR/);
+    assert.match(source, /`-DQT_HOST_PATH=\$\{hostQt\}`/);
 });
 
 test('OHOS Qt storage uses Context.filesDir shared with Flutter', () => {
     const appStorage = fs.readFileSync(path.join(root, 'Qt', 'src', 'AppStorage.cpp'), 'utf8');
     const platform = fs.readFileSync(path.join(root, 'Qt', 'src', 'PlatformOhos.cpp'), 'utf8');
     const engine = fs.readFileSync(path.join(root, 'Qt', 'src', 'Engine.cpp'), 'utf8');
-    assert.match(appStorage, /#ifdef Q_OS_HARMONY[\s\S]*qEnvironmentVariable\("HOME"\)[\s\S]*return QDir\(filesDir\)\.absolutePath\(\);/);
-    assert.match(appStorage, /#ifdef Q_OS_HARMONY[\s\S]*return QStandardPaths::writableLocation\(QStandardPaths::AppLocalDataLocation\);/);
+    assert.match(
+        appStorage,
+        /#ifdef Q_OS_HARMONY[\s\S]*qEnvironmentVariable\("HOME"\)[\s\S]*return QDir\(filesDir\)\.absolutePath\(\);/,
+    );
+    assert.match(
+        appStorage,
+        /#ifdef Q_OS_HARMONY[\s\S]*return QStandardPaths::writableLocation\(QStandardPaths::AppLocalDataLocation\);/,
+    );
     assert.match(platform, /const auto filesDir = AppStorage::dataDirectory\(\);/);
     assert.match(engine, /#if defined\(Q_OS_ANDROID\) \|\| defined\(Q_OS_HARMONY\)\s+case Qt::Key_Back:/);
 });
@@ -91,7 +104,10 @@ test('OHOS Qt back key is intercepted in ArkUI and dispatched to the Qt window',
         'utf8',
     );
     const patchSource = fs.readFileSync(path.join(root, 'scripts', 'qt-ohos-patches.cjs'), 'utf8');
-    assert.match(page, /onBackPress\(\): boolean[\s\S]*AppStorage\.get<Object>\('qohosAbility'\)[\s\S]*handleAbilityOnBackPressed\(ability\)/);
+    assert.match(
+        page,
+        /onBackPress\(\): boolean[\s\S]*AppStorage\.get<Object>\('qohosAbility'\)[\s\S]*handleAbilityOnBackPressed\(ability\)/,
+    );
     assert.match(page, /import qpa from 'libqohos\.so'/);
     assert.match(patchSource, /name: 'ohos-qability-back-key-bridge'/);
     assert.match(patchSource, /handleAbilityOnBackPressed/);
@@ -142,8 +158,12 @@ test('OHOS names use the canonical product name', () => {
         const values = Object.fromEntries(json.string.map((item) => [item.name, item.value]));
         assert.equal(values.app_name ?? values.EntryAbility_label, 'RHINE MUSIC DATABASE');
         assert.ok(values.module_desc === undefined || /RHINE MUSIC DATABASE/.test(values.module_desc));
-        assert.ok(values.EntryAbility_desc === undefined || /RHINE MUSIC DATABASE/.test(values.EntryAbility_desc));
-        assert.ok(values.QAbility_desc === undefined || /RHINE MUSIC DATABASE FullMode/.test(values.QAbility_desc));
+        assert.ok(
+            values.EntryAbility_desc === undefined || /RHINE MUSIC DATABASE/.test(values.EntryAbility_desc),
+        );
+        assert.ok(
+            values.QAbility_desc === undefined || /RHINE MUSIC DATABASE FullMode/.test(values.QAbility_desc),
+        );
     }
 });
 
@@ -229,4 +249,138 @@ test('OHOS test runner snapshots and restores pubspec files in finally', () => {
         source,
         /finally \{\s+fs\.writeFileSync\(generatedPluginsFile, generatedPluginsBackup\);\s+\/\/ `pub get` may refresh content-hashes[\s\S]*fs\.writeFileSync\(pubspec, pubspecBackup\);\s+fs\.writeFileSync\(pubspecLock, pubspecLockBackup\);/,
     );
+    assert.match(source, /const online = process\.argv\.includes\('--online'\);/);
+    assert.match(
+        source,
+        /if \(online\) \{[\s\S]*run\(\['pub', 'get'\], env\);[\s\S]*ohosDeps\.buildOverrides\(\);/,
+    );
+});
+
+test('HarmonyOS CI workflow covers both modes, both architectures and unsigned artifacts', () => {
+    const workflow = fs.readFileSync(path.join(root, '.github', 'workflows', 'harmonyos.yaml'), 'utf8');
+    assert.match(workflow, /arch:\s*\[arm64,\s*x64\]/);
+    assert.match(workflow, /mode:\s*\[debug,\s*release\]/);
+    assert.match(workflow, /native-deps:[\s\S]*matrix:[\s\S]*arch:\s*\[arm64,\s*x64\]/);
+    assert.match(workflow, /needs:\s*\[toolchain,\s*contract,\s*native-deps\]/);
+    assert.match(
+        workflow,
+        /name: Verify cached toolchain[\s\S]*node scripts\/install-ohos-ci-toolchain\.cjs/,
+    );
+    assert.match(workflow, /npm run test:ohos -- --online/);
+    assert.match(workflow, /npm run build:node:ohos --/);
+    assert.match(workflow, /npm run build:openssl:ohos --/);
+    assert.match(workflow, /npm run build:qt:ohos --/);
+    assert.match(workflow, /npm run build:flutter:ohos -- --debug --online/);
+    assert.match(workflow, /npm run build:flutter:ohos -- --online/);
+    assert.match(workflow, /ohos-arm64-release\/arm64_v8a_release\.har/);
+    assert.match(workflow, /ohos-x64-release\/x86_64_release\.har/);
+    assert.match(workflow, /perl/);
+    assert.match(workflow, /RHINE_HOST_QT:\s*\$\{\{\s*env\.QT_ROOT_DIR\s*\}\}/);
+    assert.match(workflow, /third_party\/ohos\/flutter/);
+    assert.match(workflow, /third_party\/ohos\/flutter-packages-ui/);
+    assert.match(workflow, /third_party\/qt\/qtbase/);
+    assert.match(
+        workflow,
+        /RMD-harmonyos-\$\{\{\s*matrix\.arch\s*\}\}-\$\{\{\s*matrix\.mode\s*\}\}-unsigned/,
+    );
+    assert.match(workflow, /hap=build\/ohos\/hap\/entry-default-unsigned\.hap[\s\S]*unzip -Z1 "\$hap"/);
+    assert.match(workflow, /META-INF\/.*RSA/);
+    assert.doesNotMatch(workflow, /downloads\.example\.invalid/);
+});
+
+test('HarmonyOS CI toolchain installer verifies cache and excludes the emulator', () => {
+    const installer = fs.readFileSync(path.join(root, 'scripts', 'install-ohos-ci-toolchain.cjs'), 'utf8');
+    assert.match(installer, /\.rhine-toolchain-version/);
+    assert.match(installer, /'\/\*\/emulator\/\*'|\*\/emulator\/\*/);
+    assert.match(installer, /sdk\/default\/hms\/\*/);
+    assert.match(installer, /sdk\/default\/openharmony\/previewer\/\*/);
+    assert.match(installer, /command-line-tools/);
+    assert.match(installer, /checksum mismatch/);
+    assert.match(installer, /sdk', 'default', 'openharmony', 'toolchains', 'hdc'/);
+    assert.match(installer, /fs\.rmSync\(unpackDirectory, \{ recursive: true, force: true \}\);/);
+});
+
+test('HarmonyOS CI toolchain installer unpacks SDK, strips emulator and is idempotent', (t) => {
+    const workspace = temporaryDirectory(t);
+    const toolsRoot = path.join(workspace, 'output', 'clt', 'command-line-tools');
+    const archive = path.join(workspace, 'commandline-tools-linux-x64-26.0.1.450.zip');
+    const staging = path.join(workspace, 'synthetic');
+    const write = (relative, contents = '') => {
+        const file = path.join(staging, 'command-line-tools', relative);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, contents);
+    };
+    write('bin/hvigorw', '#!/bin/sh\n');
+    write('bin/ohpm', '#!/bin/sh\n');
+    write('tool/node/bin/node', '#!/bin/sh\n');
+    write('tool/jre/bin/java', '#!/bin/sh\n');
+    write('sdk/default/openharmony/toolchains/hdc', '#!/bin/sh\n');
+    write('sdk/default/sdk-pkg.json', '{"apiVersion":"26"}\n');
+    write('emulator/Emulator', 'excluded\n');
+    write('bin/emulator-helper-does-not-exist', 'kept\n');
+    fs.mkdirSync(staging, { recursive: true });
+    const zipped = spawnSync('zip', ['-qr', archive, 'command-line-tools'], {
+        cwd: staging,
+        encoding: 'utf8',
+    });
+    assert.equal(zipped.status, 0, zipped.stderr);
+
+    const digest = crypto.createHash('sha256').update(fs.readFileSync(archive)).digest('hex');
+    const env = {
+        ...process.env,
+        RHINE_HARMONY_ROOT: toolsRoot,
+        RHINE_OHOS_COMMAND_LINE_TOOLS_ARCHIVE: archive,
+        RHINE_OHOS_COMMAND_LINE_TOOLS_SHA256: digest,
+    };
+    const installer = path.join(root, 'scripts', 'install-ohos-ci-toolchain.cjs');
+
+    const install = spawnSync(process.execPath, [installer], {
+        env,
+        encoding: 'utf8',
+    });
+    assert.equal(install.status, 0, install.stderr || install.stdout);
+    assert.equal(fs.existsSync(path.join(toolsRoot, 'bin', 'hvigorw')), true);
+    assert.equal(fs.existsSync(path.join(toolsRoot, 'emulator')), false);
+    assert.equal(fs.existsSync(path.join(workspace, 'output', 'clt', '.ohos-clt-unpack')), false);
+    assert.match(
+        fs.readFileSync(path.join(toolsRoot, '.rhine-toolchain-version'), 'utf8'),
+        new RegExp(`sha256=${digest}`),
+    );
+
+    const cachedEnv = {
+        ...env,
+        RHINE_OHOS_COMMAND_LINE_TOOLS_ARCHIVE: path.join(workspace, 'missing.zip'),
+    };
+    const cached = spawnSync(process.execPath, [installer], {
+        env: cachedEnv,
+        encoding: 'utf8',
+    });
+    assert.equal(cached.status, 0, cached.stderr || cached.stdout);
+    assert.equal(cached.stdout, '');
+});
+
+test('HarmonyOS CI toolchain installer rejects a checksum mismatch', (t) => {
+    const workspace = temporaryDirectory(t);
+    const archive = path.join(workspace, 'commandline-tools.zip');
+    fs.writeFileSync(archive, 'not the pinned HarmonyOS archive\n');
+    const installer = path.join(root, 'scripts', 'install-ohos-ci-toolchain.cjs');
+    const result = spawnSync(process.execPath, [installer], {
+        env: {
+            ...process.env,
+            RHINE_HARMONY_ROOT: path.join(workspace, 'command-line-tools'),
+            RHINE_OHOS_COMMAND_LINE_TOOLS_ARCHIVE: archive,
+            RHINE_OHOS_COMMAND_LINE_TOOLS_SHA256: '0'.repeat(64),
+        },
+        encoding: 'utf8',
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /checksum mismatch/);
+});
+
+test('HarmonyOS CI toolchain installer hashes multi-gigabyte archives with streaming I/O', () => {
+    const installer = fs.readFileSync(path.join(root, 'scripts', 'install-ohos-ci-toolchain.cjs'), 'utf8');
+    assert.match(installer, /fs\.openSync\(file, 'r'\)/);
+    assert.match(installer, /fs\.readSync\(descriptor, buffer/);
+    assert.match(installer, /Buffer\.allocUnsafe\(1024 \* 1024\)/);
+    assert.doesNotMatch(installer, /hash\.update\(fs\.readFileSync\(file\)\)/);
 });
