@@ -266,8 +266,9 @@ void MusicLibrary::restoreAccount(Completion done, bool bypassCache) {
             if (result.ok() && pending > 0) {
                 loadMoreSource(pending);
             }
-            if (result.ok() && isAppleMusic() && (!lists[2].isEmpty() || !lists[3].isEmpty())) {
-                refreshApplePlaylists();
+            if (result.ok() && isAppleMusic() &&
+                (m_applePlaylists.pending || !hasMore[2] || !lists[2].isEmpty() || !lists[3].isEmpty())) {
+                refreshApplePlaylists(m_applePlaylists.pending);
             }
             if (discardArchive) {
                 emit archiveCollectionCacheCleared();
@@ -830,6 +831,7 @@ void MusicLibrary::logout() {
     m_accountError.clear();
     m_sourceErrors.fill({});
     host->logout();
+    m_applePlaylists = {};
     host->setPreference("account-id-" + accountKey(), "");
     uid.clear();
     nickname = QStringLiteral("未登录");

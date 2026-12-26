@@ -46,6 +46,27 @@ struct MusicDirectory {
     bool albumsLoading = false;
 };
 
+// Apple Music 的歌单目录和歌曲共用个人库请求。只持久化完整目录的时间，不持久化待办请求。
+struct ApplePlaylistRefresh {
+    qint64 fetchedMs = 0;
+    bool pending = false;
+
+    bool begin(bool force, bool loading, qint64 now, qint64 lifetime) {
+        // 已有请求时合并自动校验；写入之后的强制刷新必须晚于旧请求。
+        if (!force && (loading || (fetchedMs > 0 && fetchedMs <= now && now - fetchedMs < lifetime))) {
+            return false;
+        }
+        fetchedMs = 0;
+        pending = loading;
+        return !pending;
+    }
+
+    void received(const QJsonObject &page, qint64 now) {
+        const bool complete = page["items"].isArray() && !page["incomplete"].toBool() && !page["more"].toBool();
+        fetchedMs = complete && !pending ? now : 0;
+    }
+};
+
 class MusicLibrary : public QObject {
     Q_OBJECT
   public:
@@ -133,7 +154,7 @@ class MusicLibrary : public QObject {
         return provider == "siren";
     }
     void refreshLocal();
-    void refreshApplePlaylists();
+    void refreshApplePlaylists(bool force = true);
     void ensureLocalCollections();
     static QString localLikedPlaylistId();
     static bool isLocalLikedItem(const QJsonObject &value);
@@ -464,6 +485,7 @@ class MusicLibrary : public QObject {
     void appleFavoriteAdded(const QJsonObject &song);
     void scheduleAppleFavorites(int attempt = 0);
     QJsonArray m_pendingAppleFavorites;
+    ApplePlaylistRefresh m_applePlaylists;
     quint64 m_appleFavoriteRefresh = 0;
     void activateArchiveColumn(const QString &key, bool play = false, bool preserveDetail = false,
                                Change change = Change::General, const QJsonObject &playbackSong = {},
@@ -596,6 +618,7 @@ class MusicLibrary : public QObject {
     void loadLikedIDs(int lane, quint64 token, QString user);
     void replaceSourceList(int lane, QJsonArray nextItems);
     void refreshPersonalInPlace(int lane);
+    void completePersonalPage(int lane, const MusicReply &result);
     void completePersonal(int lane, QString error = {});
     QTimer *m_stayRefreshTimer = nullptr;
     int m_stayRefreshLane = -1;

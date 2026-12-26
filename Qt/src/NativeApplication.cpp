@@ -350,13 +350,13 @@ void NativeApplication::initialize() {
             if (!m_host->authenticated()) {
                 music.logout();
             } else {
-                m_host->appleResponses.invalidateCatalog();
                 music.refreshAccountFeatures();
-                music.refreshApplePlaylists();
+                music.refreshApplePlaylists(false);
             }
         }
 #endif
-        if (state == Qt::ApplicationInactive || state == Qt::ApplicationSuspended) {
+        if (state == Qt::ApplicationInactive || state == Qt::ApplicationSuspended ||
+            (music.isAppleMusic() && state == Qt::ApplicationHidden)) {
             saveSessionOnExit();
             if (state == Qt::ApplicationSuspended && !music.player.state["playing"].toBool()) {
                 music.player.flushPlaybackReport(false, 0, false);

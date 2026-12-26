@@ -165,6 +165,7 @@ void MusicLibrary::applyFavoriteStates(const QJsonObject &page) {
 /** 重置喜欢列表状态 */
 void MusicLibrary::resetLikeState() {
     writeLoading = false;
+    m_applePlaylists = {};
     ++m_appleFavoriteRefresh;
     m_pendingAppleFavorites = {};
     ++m_playbackLikeGeneration;

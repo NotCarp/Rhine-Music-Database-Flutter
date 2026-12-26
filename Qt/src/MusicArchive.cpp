@@ -1385,8 +1385,13 @@ void MusicLibrary::appleFavoriteAdded(const QJsonObject &song) {
     scheduleAppleFavorites();
 }
 
-void MusicLibrary::refreshApplePlaylists() {
+void MusicLibrary::refreshApplePlaylists(bool force) {
     if (!isAppleMusic() || uid.isEmpty() || !canMutate("/like")) {
+        return;
+    }
+    // 自动校验沿用唱片架的有效期。导入与显式修改必须立即使旧目录失效。
+    if (!m_applePlaylists.begin(force, personalLoading || restoringAccount, QDateTime::currentMSecsSinceEpoch(),
+                                ArchiveCollectionFreshnessMs)) {
         return;
     }
     refreshPersonalInPlace(2);

@@ -6,6 +6,7 @@
 #include "MusicDiscover.h"
 #include "PlaybackQueue.h"
 #include "AppStorage.h"
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -354,6 +355,7 @@ void MusicLibrary::reloadPluginState() {
 /** 清除可重建的缓存；历史、登录状态、账号设置和本地音乐库保持不变。 */
 void MusicLibrary::clearCaches(StorageCoordinator::Completion done) {
     ++m_archiveCacheGeneration;
+    m_applePlaylists = {};
     m_restoredArchiveCollections = {};
     if (!m_archiveRevalidationKey.isEmpty()) {
         m_archiveRevalidationKey.clear();
@@ -1645,11 +1647,7 @@ void MusicLibrary::refreshPersonalInPlace(int lane) {
                 replaceSourceList(2, nextOwned);
                 replaceSourceList(3, nextCollected);
             }
-            completePersonal(lane);
-            if (page["incomplete"].toBool()) {
-                status = QStringLiteral("已读取部分歌单，上游未提供可靠的后续页，请稍后刷新");
-                changed();
-            }
+            completePersonalPage(lane, result);
         },
         alive, true);
 }
@@ -1758,6 +1756,19 @@ void MusicLibrary::next(int direction) {
     changed();
 }
 
+void MusicLibrary::completePersonalPage(int lane, const MusicReply &result) {
+    const auto page = result.value.toObject();
+    const bool incomplete = page["incomplete"].toBool();
+    if (isAppleMusic() && (lane == 2 || lane == 3) && !result.fromCache) {
+        m_applePlaylists.received(page, QDateTime::currentMSecsSinceEpoch());
+    }
+    completePersonal(lane);
+    if (incomplete) {
+        status = QStringLiteral("已读取部分歌单，上游未提供可靠的后续页，请稍后刷新");
+        changed();
+    }
+}
+
 /** 收束串行个人库请求，并接续等待期间用户最后选择的栏目，失败不自动重试。 */
 void MusicLibrary::completePersonal(int lane, QString error) {
     personalLoading = false;
@@ -1778,6 +1789,9 @@ void MusicLibrary::completePersonal(int lane, QString error) {
     const auto samePlaylists = (lane == 2 || lane == 3) && (pending == 2 || pending == 3);
     if (pending > 0 && pending != lane && !samePlaylists && lists[pending].isEmpty()) {
         loadMoreSource(pending);
+    }
+    if (isAppleMusic() && m_applePlaylists.pending && !personalLoading) {
+        refreshApplePlaylists();
     }
     if (lane == 1 && m_playLiked) {
         m_playLiked = false;
@@ -1946,11 +1960,7 @@ void MusicLibrary::loadMoreSource(int lane) {
                     hasMore[index] = page["more"].toBool();
                 }
             }
-            completePersonal(lane);
-            if (page["incomplete"].toBool()) {
-                status = QStringLiteral("已读取部分歌单，上游未提供可靠的后续页，请稍后刷新");
-                changed();
-            }
+            completePersonalPage(lane, result);
         },
         [account = valid(token, &m_accountGeneration), source, this] {
             return account() && source == m_sourceGeneration;
