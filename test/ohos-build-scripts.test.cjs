@@ -280,6 +280,8 @@ test('HarmonyOS CI workflow covers both modes, both architectures and unsigned a
     assert.match(workflow, /ohos-x64-release\/x86_64_release\.har/);
     assert.match(workflow, /git rev-parse HEAD:third_party\/qt\/\$module/);
     assert.doesNotMatch(workflow, /git -C third_party\/qt\/\$module rev-parse HEAD/);
+    assert.match(workflow, /git rev-parse HEAD:third_party\/ohos\/\$module/);
+    assert.match(workflow, /steps\.flutter-cache-keys\.outputs\.keyable/);
     assert.match(workflow, /perl/);
     assert.match(workflow, /RHINE_HOST_QT:\s*\$\{\{\s*env\.QT_ROOT_DIR\s*\}\}/);
     assert.match(workflow, /third_party\/ohos\/flutter/);

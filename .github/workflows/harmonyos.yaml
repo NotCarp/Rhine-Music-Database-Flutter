@@ -358,6 +358,24 @@ jobs:
             echo "abi=arm64-v8a" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Compute Flutter OHOS cache key
+        id: flutter-cache-keys
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            for module in flutter flutter-packages flutter-packages-ui; do
+              echo "$module $(git rev-parse HEAD:third_party/ohos/$module)"
+            done
+            sha256sum \
+              pubspec.lock \
+              scripts/ohos-deps.cjs \
+              scripts/build-flutter-ohos.cjs \
+              scripts/install-ohos-ci-toolchain.cjs \
+              .gitmodules
+          } > "$RUNNER_TEMP/ohos-flutter-cache-key.txt"
+          echo "keyable=$(sha256sum "$RUNNER_TEMP/ohos-flutter-cache-key.txt" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
       - name: Restore OHOS Qt/OpenSSL dependencies
         uses: actions/cache@v4
         with:
@@ -380,7 +398,7 @@ jobs:
             output/ohos-work/home/.hvigor
             third_party/ohos/flutter/bin/cache
             third_party/ohos/flutter/packages/flutter_tools/.dart_tool
-          key: harmonyos-flutter-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pubspec.lock', 'scripts/ohos-deps.cjs', 'scripts/build-flutter-ohos.cjs', 'scripts/install-ohos-ci-toolchain.cjs', '.gitmodules') }}
+          key: harmonyos-flutter-${{ runner.os }}-${{ runner.arch }}-${{ steps.flutter-cache-keys.outputs.keyable }}
 
       - name: Precache OHOS Flutter engine artifacts on cold cache
         shell: bash
