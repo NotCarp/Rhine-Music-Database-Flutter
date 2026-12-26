@@ -51,7 +51,8 @@ function ensure(arch) {
         console.log(`OHOS libnode ready: ${destination}`);
         return destination;
     }
-    const mirror = process.env.RHINE_OHOS_NODE_MIRROR || 'https://gh-proxy.org/';
+    // 未设置时保留本地镜像；CI 显式传空字符串时直连 GitHub release。
+    const mirror = process.env.RHINE_OHOS_NODE_MIRROR ?? 'https://gh-proxy.org/';
     const direct = `https://github.com/electerm/ohos-node-shared/releases/download/${release.version}/${spec.name}`;
     const url = `${mirror}${direct}`;
     const temporary = `${destination}.part`;

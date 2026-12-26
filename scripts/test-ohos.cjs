@@ -16,8 +16,8 @@ const pubspec = path.join(root, 'pubspec.yaml');
 const pubspecLock = path.join(root, 'pubspec.lock');
 const generatedPluginsFile = path.join(root, 'linux', 'flutter', 'generated_plugins.cmake');
 const requested = process.argv.slice(2).filter((arg) => !arg.startsWith('--'));
-const tests =
-    requested.length > 0 ? requested : ['test/platform/ohos_platform_services_test.dart'];
+const online = process.argv.includes('--online');
+const tests = requested.length > 0 ? requested : ['test/platform/ohos_platform_services_test.dart'];
 
 function run(args, env) {
     const result = spawnSync(flutter, ['--suppress-analytics', ...args], {
@@ -39,8 +39,16 @@ const pubspecBackup = fs.readFileSync(pubspec);
 const pubspecLockBackup = fs.readFileSync(pubspecLock);
 ohosDeps.restorePubspec();
 try {
+    if (online) {
+        // A clean CI runner has no populated pub cache yet. Resolve the
+        // unmodified pubspec first so buildOverrides() can clone the locked
+        // jni and facade packages into the isolated OHOS cache.
+        ohosDeps.restorePubspec();
+        ohosDeps.writeOverrides({});
+        run(['pub', 'get'], env);
+    }
     ohosDeps.buildOverrides();
-    run(['pub', 'get', '--offline'], env);
+    run(['pub', 'get', ...(online ? [] : ['--offline'])], env);
     run(['test', ...tests, '-r', 'expanded'], env);
 } finally {
     fs.writeFileSync(generatedPluginsFile, generatedPluginsBackup);

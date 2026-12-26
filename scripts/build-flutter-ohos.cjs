@@ -26,12 +26,7 @@ if (!targetPlatform) {
 }
 const targetAbi = targetArg === 'x64' ? 'x86_64' : 'arm64-v8a';
 const entryBuildProfile = path.join(process.cwd(), 'ohos', 'entry', 'build-profile.json5');
-const generatedPluginsFile = path.join(
-    process.cwd(),
-    'linux',
-    'flutter',
-    'generated_plugins.cmake',
-);
+const generatedPluginsFile = path.join(process.cwd(), 'linux', 'flutter', 'generated_plugins.cmake');
 let generatedPluginsBackup = null;
 
 const home = process.env.HOME || '';
@@ -178,6 +173,7 @@ function buildQtOhos(env) {
     const nodeRoot = path.join(root, 'output', 'dependencies', 'node-ohos', arch);
     const opensslPrefix = path.join(root, 'output', 'dependencies', `openssl-ohos-${arch}`);
     const toolchainFile = path.join(kit, 'lib', 'cmake', 'Qt6', 'qt.toolchain.cmake');
+    const hostQt = process.env.RHINE_HOST_QT || process.env.QT_ROOT_DIR || '/usr';
 
     requirePath(toolchainFile, `Qt for HarmonyOS ${arch} kit missing; run npm run build:qt:ohos`);
     requirePath(path.join(nodeRoot, 'lib', 'libnode.so'), 'OHOS libnode missing');
@@ -202,7 +198,7 @@ function buildQtOhos(env) {
             `-DCMAKE_BUILD_TYPE=${debug ? 'Debug' : 'Release'}`,
             `-DOHOS_ARCH=${arch}`,
             `-DOHOS_SDK_ROOT=${path.join(sdkHome, 'default', 'openharmony')}`,
-            '-DQT_HOST_PATH=/usr',
+            `-DQT_HOST_PATH=${hostQt}`,
             `-DRHINE_OHOS_NODE_ROOT=${nodeRoot}`,
             `-DRHINE_OHOS_RESOURCES=${path.join(root, 'output', 'ohos-resources')}`,
             '-DRHINE_VERSION=0.4.0',
@@ -215,6 +211,9 @@ function buildQtOhos(env) {
     const settings = path.join(buildDirectory, 'RhineMusicDatabase-harmony-deployment-settings.json');
     requirePath(settings, 'OHOS Qt deployment settings missing');
     const deployQt = [
+        // install-qt-action 把 Qt 6.12.1 装在 QT_ROOT_DIR，系统 /usr 通常
+        // 不是同一版本；显式 host Qt 的 bin 目录优先于本机兜底路径。
+        hostQt ? path.join(hostQt, 'bin', 'harmonydeployqt') : '',
         '/usr/lib/qt6/bin/harmonydeployqt',
         path.join(env.JAVA_HOME || '', 'bin', 'harmonydeployqt'),
     ].find((file) => fs.existsSync(file));
@@ -413,9 +412,7 @@ function verifyHostPackage({ flutterOnly: verifyFlutter = false } = {}) {
     if (otherAbi) {
         throw new Error(`HAP contains a non-target ABI (expected only ${archDir})`);
     }
-    const signed = [...entries].some((entry) =>
-        /(^|\/)(META-INF\/|CERT\.|SIGNATURE|.*\.p7b$)/i.test(entry),
-    );
+    const signed = [...entries].some((entry) => /(^|\/)(META-INF\/|CERT\.|SIGNATURE|.*\.p7b$)/i.test(entry));
     if (signed) {
         throw new Error('HAP unexpectedly contains signing metadata');
     }

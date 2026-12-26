@@ -16,8 +16,6 @@ process.chdir(root);
 
 const version = '3.5.9';
 const archive = path.join(root, 'output', 'dependencies', `openssl-${version}.tar.gz`);
-const sourceRoot = path.join(root, 'output', 'dependencies', 'openssl-ohos-src');
-const source = path.join(sourceRoot, `openssl-${version}`);
 const archArg =
     process.argv.find((arg) => arg.startsWith('--arch='))?.slice('--arch='.length) ||
     process.argv[2] ||
@@ -26,6 +24,8 @@ const arch = { arm64: 'arm64-v8a', 'arm64-v8a': 'arm64-v8a', x64: 'x86_64', x86_
 if (!arch) {
     throw new Error(`Unsupported OpenSSL OHOS arch: ${archArg}`);
 }
+const sourceRoot = path.join(root, 'output', 'dependencies', `openssl-ohos-src-${arch}`);
+const source = path.join(sourceRoot, `openssl-${version}`);
 
 const harmonyRoot =
     process.env.RHINE_HARMONY_ROOT || path.join(process.env.HOME || '', 'harmonyos', 'command-line-tools');
