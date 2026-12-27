@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -383,18 +382,14 @@ void main() {
   testWidgets('PlatformEntryApp routes the OHOS target to OhosModeHost', (
     WidgetTester tester,
   ) async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
-    try {
-      await tester.pumpWidget(
-        PlatformEntryApp(
-          linuxStore: _Store(ModeSelection.lite),
-          liteBuilder: (_) => _stub('OHOS LITE'),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('OHOS LITE'), findsOneWidget);
-    } finally {
-      debugDefaultTargetPlatformOverride = null;
-    }
+    await tester.pumpWidget(
+      PlatformEntryApp(
+        platformName: 'ohos',
+        linuxStore: _Store(ModeSelection.lite),
+        liteBuilder: (_) => _stub('OHOS LITE'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('OHOS LITE'), findsOneWidget);
   });
 }

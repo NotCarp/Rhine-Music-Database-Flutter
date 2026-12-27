@@ -38,6 +38,7 @@ class PlatformEntryApp extends StatelessWidget {
     this.fullModePort,
     this.windowPort,
     this.exitApplication,
+    this.platformName,
   });
 
   final ModeStore? linuxStore;
@@ -45,10 +46,14 @@ class PlatformEntryApp extends StatelessWidget {
   final LinuxFullModePort? fullModePort;
   final LinuxWindowPort? windowPort;
   final Future<void> Function()? exitApplication;
+  /// Optional platform-name override for tests. Production derives this from
+  /// [defaultTargetPlatform]; OHOS SDK uses `'ohos'`, while standard Flutter
+  /// has no `TargetPlatform.ohos` enum value.
+  final String? platformName;
 
   @override
   Widget build(BuildContext context) {
-    if (!kIsWeb && defaultTargetPlatform.name == 'ohos') {
+    if (!kIsWeb && (platformName ?? defaultTargetPlatform.name) == 'ohos') {
       return OhosModeHost(
         store: linuxStore ?? const OhosModeStore(),
         liteBuilder: liteBuilder,
