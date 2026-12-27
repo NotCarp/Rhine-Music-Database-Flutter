@@ -32,6 +32,15 @@ function sha256(file) {
     return hash.digest('hex');
 }
 
+function ensureHvigorPackageBoundary(toolsRoot) {
+    // The repository root declares "type": "module" for its npm scripts,
+    // while Hvigor's launcher is CommonJS. A nearest package.json inside
+    // the toolchain keeps Node from inheriting the repository's module type.
+    const hvigorPackageFile = path.join(toolsRoot, 'hvigor', 'package.json');
+    fs.mkdirSync(path.dirname(hvigorPackageFile), { recursive: true });
+    fs.writeFileSync(hvigorPackageFile, '{\n    "private": true,\n    "type": "commonjs"\n}\n');
+}
+
 function main() {
     const toolsRoot = process.env.RHINE_HARMONY_ROOT ? path.resolve(process.env.RHINE_HARMONY_ROOT) : '';
     if (!toolsRoot) {
@@ -55,6 +64,7 @@ function main() {
         fs.existsSync(manifest) &&
         fs.readFileSync(manifest, 'utf8').includes(`sha256=${expected}`)
     ) {
+        ensureHvigorPackageBoundary(toolsRoot);
         console.log(`HarmonyOS Command Line Tools already installed: ${toolsRoot}`);
         return;
     }
@@ -147,6 +157,7 @@ function main() {
     for (const file of required) {
         requirePath(file, 'HarmonyOS Command Line Tools installation incomplete');
     }
+    ensureHvigorPackageBoundary(toolsRoot);
     fs.writeFileSync(manifest, `sha256=${expected}\npackage=HarmonyOS Command Line Tools 26.0.1.450\n`);
 
     console.log(`HarmonyOS Command Line Tools installed: ${toolsRoot}`);

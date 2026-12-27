@@ -131,6 +131,20 @@ function ohosEnvironment(options = {}) {
         PATH: pathEntries.filter(Boolean).join(':'),
     };
     if (!contractOnly) {
+        // The repository root is ESM ("type": "module"), while Hvigor's CLI
+        // is CommonJS. A CI toolchain installed below the workspace would
+        // otherwise inherit that module type; keep a package boundary there.
+        const relativeToolchain = harmonyRoot ? path.relative(root, harmonyRoot) : '';
+        if (
+            harmonyRoot &&
+            relativeToolchain !== '' &&
+            !relativeToolchain.startsWith('..') &&
+            !path.isAbsolute(relativeToolchain)
+        ) {
+            const hvigorPackageFile = path.join(harmonyRoot, 'hvigor', 'package.json');
+            fs.mkdirSync(path.dirname(hvigorPackageFile), { recursive: true });
+            fs.writeFileSync(hvigorPackageFile, '{\n    "private": true,\n    "type": "commonjs"\n}\n');
+        }
         env.HOS_SDK_HOME = sdkHome;
         env.DEVECO_SDK_HOME = sdkHome;
         env.OHOS_SDK_HOME = sdkHome ? path.join(sdkHome, 'default', 'openharmony') : '';
