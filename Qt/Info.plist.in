@@ -3,6 +3,7 @@
 <plist version="1.0">
     <dict>
         <key>CFBundleExecutable</key><string>RhineMusicDatabase</string>
+        <key>CFBundlePackageType</key><string>APPL</string>
         <key>CFBundleIdentifier</key><string>@RHINE_APPLICATION_ID@</string>
         <key>CFBundleName</key><string>RHINE MUSIC DATABASE</string>
         <key>CFBundleDisplayName</key><string>RHINE MUSIC DATABASE</string>

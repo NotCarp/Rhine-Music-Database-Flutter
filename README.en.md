@@ -220,6 +220,21 @@ npm run share
 
 `QT_ROOT` specifies the Qt kit path; `RHINE_NODE_BINARY` and `RHINE_NODE_LICENSE` specify the standalone Node.js runtime bundled with the app. The default build is **core-only**; use `npm run build -- --plugins=full` for a full development package.
 
+**macOS Developer ID distribution**
+
+Install a Developer ID Application certificate with its private key on each release Mac. Run `xcrun notarytool store-credentials notary-profile` once and follow the prompts for the same team. Set `RHINE_NOTARY_PROFILE` to reuse another profile or `RHINE_TEAM_ID` to select a team. Keep private keys outside the repository.
+
+Replace the example version and run these commands in one shell.
+
+```sh
+export RHINE_VERSION=v1.2.3
+npm run build && npm test && npm run share -- --notarize
+```
+
+Plain `npm run share` still builds a local archive. With `--notarize`, the script signs a copy of the deployed app from the inside out, submits it to Apple, staples the accepted app and repacks it. It extracts the final ZIP to check the signature, ticket and Gatekeeper. Distribute `output/RhineMusicDatabase-vX.Y.Z-macOS-arm64.zip` only after success. Development builds without a version use `development` in the filename.
+
+See `submission.json` in the printed `output/notary-*` directory. For an `Invalid` result, review `notary-log.json` there, fix the reported files and rerun. Never distribute the temporary `upload.zip`.
+
 **Platform artifacts:**
 
 - **Windows x64:** Inno Setup installer (`.exe`), with D3D12 / FidelityFX FSR3 support. WASAPI audio processing requires stable Rust (`rustup`); run `rustup target add x86_64-pc-windows-msvc` before building.
