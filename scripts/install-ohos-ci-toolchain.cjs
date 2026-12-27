@@ -73,9 +73,10 @@ function main() {
         fs.mkdirSync(toolsRoot, { recursive: true });
     }
 
-    // The official archive also contains the emulator, previewer, HMS kits and
-    // IDE helpers. GitHub Actions only needs the HAP toolchain; excluding the
-    // unrelated trees keeps the cache within the repository storage limit.
+    // The official archive also contains the emulator, previewer and IDE
+    // helpers. Keep the HarmonyOS SDK's hms toolchains/ets/native components:
+    // Hvigor's HosSdkInfo requires them for products with runtimeOS=HarmonyOS.
+    // Exclude only the unrelated emulator/previewer/IDE trees.
     const unpackDirectory = path.join(toolsRoot, '..', '.ohos-clt-unpack');
     fs.rmSync(unpackDirectory, { recursive: true, force: true });
     fs.mkdirSync(unpackDirectory, { recursive: true });
@@ -87,8 +88,8 @@ function main() {
             '-x',
             '*/emulator/*',
             'emulator/*',
-            '*/sdk/default/hms/*',
-            'sdk/default/hms/*',
+            '*/sdk/default/hms/previewer/*',
+            'sdk/default/hms/previewer/*',
             '*/sdk/default/openharmony/previewer/*',
             'sdk/default/openharmony/previewer/*',
             '*/sdk/default/openharmony/native/docs/*',
