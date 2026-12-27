@@ -76,8 +76,24 @@ Item {
             return button
         }
 
+        function revealInViewport(button) {
+            // 小屏或字体行高较大时按钮可能被滚动视口裁剪，先滚动祖先 Flickable 再点击。
+            for (let item = button.parent; item && item !== guide; item = item.parent) {
+                if (item instanceof Flickable && item.contentHeight > item.height) {
+                    const top = button.mapToItem(item, 0, 0).y
+                    const bottom = top + button.height
+                    if (top < 0 || bottom > item.height) {
+                        item.contentY = Math.max(0, Math.min(item.contentHeight - item.height,
+                            item.contentY + (top < 0 ? top : bottom - item.height)))
+                    }
+                }
+            }
+        }
+
         function click(label, route) {
-            mouseClick(readyButton(label))
+            const button = readyButton(label)
+            revealInViewport(button)
+            mouseClick(button)
             compare(panel.lastAction, route)
         }
 
