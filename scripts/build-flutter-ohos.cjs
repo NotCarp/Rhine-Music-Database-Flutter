@@ -36,6 +36,7 @@ const harmonyRoot =
         ? path.join(home, 'harmonyos', 'command-line-tools')
         : '');
 const flutterOhos = process.env.RHINE_FLUTTER_OHOS || path.join(root, 'third_party', 'ohos', 'flutter');
+const flutter = path.join(flutterOhos, 'bin', 'flutter');
 const sdkHome = process.env.HOS_SDK_HOME || (harmonyRoot ? path.join(harmonyRoot, 'sdk') : '');
 const hdc = sdkHome ? path.join(sdkHome, 'default', 'openharmony', 'toolchains', 'hdc') : '';
 
@@ -306,16 +307,9 @@ function cleanHostGeneratedArtifacts() {
 }
 
 function cleanBuildOnlyCaches() {
-    // Keep dependency/build caches scoped to output/ohos-work so the root
-    // pubspec locks never get rewritten by a OHOS pub get.
-    const pubCache = path.join(root, 'output', 'ohos-work', 'home', '.pub-cache', 'hosted', 'pub.dev');
-    if (fs.existsSync(pubCache)) {
-        for (const entry of fs.readdirSync(pubCache)) {
-            if (entry.startsWith('jni-')) {
-                fs.rmSync(path.join(pubCache, entry), { recursive: true, force: true });
-            }
-        }
-    }
+    // Keep the pub cache reusable for the next CI/build invocation. Only the
+    // generated build copies under output/ohos-work/pubs are disposable.
+    fs.rmSync(path.join(root, 'output', 'ohos-work', 'pubs'), { recursive: true, force: true });
 }
 
 function mergeDeploymentIntoHost(deployDirectory) {
@@ -455,6 +449,14 @@ function main() {
     fs.writeFileSync(entryBuildProfile, configuredBuildProfile);
     try {
         const prepared = require('./ohos-deps.cjs');
+        if (process.argv.includes('--online')) {
+            // A clean CI runner has no populated isolated pub cache yet.
+            // Resolve the unmodified manifest first so buildOverrides() can
+            // clone the locked jni and facade packages from pub.dev.
+            prepared.restorePubspec();
+            prepared.writeOverrides({});
+            run(flutter, ['--suppress-analytics', 'pub', 'get'], { env });
+        }
         prepared.buildOverrides();
         const deployDirectory = flutterOnly ? '' : buildQtOhos(env);
         // Qt/Node must be merged before Hvigor scans the module for packaging:
@@ -464,7 +466,6 @@ function main() {
             mergeDeploymentIntoHost(deployDirectory);
             fs.rmSync(path.join(root, 'ohos', 'entry', 'build'), { recursive: true, force: true });
         }
-        const flutter = path.join(flutterOhos, 'bin', 'flutter');
         const pubArgs = [];
         if (!process.argv.includes('--online')) {
             pubArgs.push('--offline');

@@ -259,6 +259,11 @@ test('OHOS test runner snapshots and restores pubspec files in finally', () => {
     const buildSource = fs.readFileSync(path.join(root, 'scripts', 'build-flutter-ohos.cjs'), 'utf8');
     assert.match(buildSource, /contractOnly \? '' : harmonyRoot \? path\.join\(harmonyRoot, 'bin'\) : ''/);
     assert.match(buildSource, /contractOnly \? '' : hdc \? path\.dirname\(hdc\) : ''/);
+    assert.match(
+        buildSource,
+        /if \(process\.argv\.includes\('--online'\)\) \{[\s\S]*prepared\.restorePubspec\(\);[\s\S]*prepared\.writeOverrides\(\{\}\);[\s\S]*run\(flutter, \['--suppress-analytics', 'pub', 'get'\], \{ env \}\);/,
+    );
+    assert.doesNotMatch(buildSource, /entry\.startsWith\('jni-'\)/);
 });
 
 test('HarmonyOS CI workflow covers both modes, both architectures and unsigned artifacts', () => {
