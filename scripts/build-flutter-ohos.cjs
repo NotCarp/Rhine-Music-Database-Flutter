@@ -116,7 +116,7 @@ function ohosEnvironment(options = {}) {
     // OHPM_HOME. Run it in a workspace-scoped HOME so build caches never
     // touch a read-only or shared user home.
     const pathEntries = [
-        path.join(flutterOhos, 'bin'),
+        contractOnly ? '' : path.join(flutterOhos, 'bin'),
         contractOnly ? '' : harmonyRoot ? path.join(harmonyRoot, 'bin') : '',
         contractOnly ? '' : hdc ? path.dirname(hdc) : '',
         contractOnly ? '' : nodeHome ? path.join(nodeHome, 'bin') : '',

@@ -30,6 +30,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  FLUTTER_VERSION: '3.50.4'
   RHINE_BUILD_JOBS: '4'
   RHINE_HARMONY_ROOT: ${{ github.workspace }}/output/toolchains/harmonyos/command-line-tools
   RHINE_OHOS_COMMAND_LINE_TOOLS_ARCHIVE: ${{ github.workspace }}/output/toolchains/harmonyos/commandline-tools-linux-x64-26.0.1.450.zip
@@ -51,18 +52,16 @@ jobs:
         with:
           submodules: false
 
-      - name: Check out OHOS Flutter submodules for tests
+      - name: Check out Flutter path dependency for contract tests
         shell: bash
         run: |
-          git submodule update --init --depth 1 \
-            third_party/Flick \
-            third_party/ohos/flutter \
-            third_party/ohos/flutter-packages \
-            third_party/ohos/flutter-packages-ui
-          git -C third_party/ohos/flutter fetch --depth 1 origin \
-            refs/tags/3.50.0+ohos-0.0.1-pre:refs/tags/3.50.0+ohos-0.0.1-pre
-          git -C third_party/ohos/flutter-packages-ui sparse-checkout set \
-            packages/material_ui packages/cupertino_ui
+          git submodule update --init --depth 1 third_party/Flick
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
 
       - uses: actions/setup-node@v4
         with:

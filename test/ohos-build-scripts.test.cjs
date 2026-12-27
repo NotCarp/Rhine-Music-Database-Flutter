@@ -251,10 +251,10 @@ test('OHOS test runner snapshots and restores pubspec files in finally', () => {
         /finally \{\s+fs\.writeFileSync\(generatedPluginsFile, generatedPluginsBackup\);\s+\/\/ `pub get` may refresh content-hashes[\s\S]*fs\.writeFileSync\(pubspec, pubspecBackup\);\s+fs\.writeFileSync\(pubspecLock, pubspecLockBackup\);/,
     );
     assert.match(source, /const online = process\.argv\.includes\('--online'\);/);
-    assert.match(source, /ohosEnvironment\(\{ contractOnly: online \}\);/);
+    assert.match(source, /const env = online \? process\.env : ohosEnvironment\(\);/);
     assert.match(
         source,
-        /if \(online\) \{[\s\S]*run\(\['pub', 'get'\], env\);[\s\S]*ohosDeps\.buildOverrides\(\);/,
+        /if \(online\) \{[\s\S]*run\(\['pub', 'get'\], env\);[^]*run\(\['test', \.\.\.tests, '-r', 'expanded'\], env\);/,
     );
     const buildSource = fs.readFileSync(path.join(root, 'scripts', 'build-flutter-ohos.cjs'), 'utf8');
     assert.match(buildSource, /contractOnly \? '' : harmonyRoot \? path\.join\(harmonyRoot, 'bin'\) : ''/);

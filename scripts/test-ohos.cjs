@@ -11,12 +11,14 @@ const ohosDeps = require('./ohos-deps.cjs');
 const { ohosEnvironment } = require('./build-flutter-ohos.cjs');
 
 const root = path.resolve(__dirname, '..');
-const flutter = path.join(root, 'third_party', 'ohos', 'flutter', 'bin', 'flutter');
 const pubspec = path.join(root, 'pubspec.yaml');
 const pubspecLock = path.join(root, 'pubspec.lock');
 const generatedPluginsFile = path.join(root, 'linux', 'flutter', 'generated_plugins.cmake');
 const requested = process.argv.slice(2).filter((arg) => !arg.startsWith('--'));
 const online = process.argv.includes('--online');
+const flutter = online
+    ? process.env.RHINE_FLUTTER || 'flutter'
+    : path.join(root, 'third_party', 'ohos', 'flutter', 'bin', 'flutter');
 const tests = requested.length > 0 ? requested : ['test/platform/ohos_platform_services_test.dart'];
 
 function run(args, env) {
@@ -33,24 +35,24 @@ function run(args, env) {
     }
 }
 
-// `--online` is the clean-CI contract path: it only runs the pure Dart OHOS
-// platform tests and must not require a HarmonyOS SDK/Hvigor installation.
-const env = ohosEnvironment({ contractOnly: online });
+// `--online` is the clean-CI contract path: it runs the shared Flutter tests
+// against the standard Flutter SDK. OHOS Flutter requires an installed
+// HarmonyOS SDK even for `pub get`, so this path must not use it.
+const env = online ? process.env : ohosEnvironment();
 const generatedPluginsBackup = fs.readFileSync(generatedPluginsFile);
 const pubspecBackup = fs.readFileSync(pubspec);
 const pubspecLockBackup = fs.readFileSync(pubspecLock);
 ohosDeps.restorePubspec();
 try {
     if (online) {
-        // A clean CI runner has no populated pub cache yet. Resolve the
-        // unmodified pubspec first so buildOverrides() can clone the locked
-        // jni and facade packages into the isolated OHOS cache.
-        ohosDeps.restorePubspec();
-        ohosDeps.writeOverrides({});
+        // The contract suite runs on standard Flutter with the unmodified
+        // manifest; it must neither require an OHOS SDK nor generate
+        // OHOS-only dependency overrides.
         run(['pub', 'get'], env);
+    } else {
+        ohosDeps.buildOverrides();
+        run(['pub', 'get', '--offline'], env);
     }
-    ohosDeps.buildOverrides();
-    run(['pub', 'get', ...(online ? [] : ['--offline'])], env);
     run(['test', ...tests, '-r', 'expanded'], env);
 } finally {
     fs.writeFileSync(generatedPluginsFile, generatedPluginsBackup);
