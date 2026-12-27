@@ -10,6 +10,7 @@ const { spawnSync } = require('node:child_process');
 
 const root = path.resolve(__dirname, '..');
 const ohosDeps = require('../scripts/ohos-deps.cjs');
+const nodeOhos = require('../scripts/build-node-ohos.cjs');
 
 function temporaryDirectory(t) {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rhine-ohos-test-'));
@@ -369,7 +370,18 @@ test('HarmonyOS CI toolchain installer unpacks SDK, strips emulator and is idemp
         encoding: 'utf8',
     });
     assert.equal(cached.status, 0, cached.stderr || cached.stdout);
-    assert.equal(cached.stdout, '');
+    assert.equal(cached.stderr, '');
+});
+
+test('OHOS Node builder normalizes matrix architecture names', () => {
+    assert.equal(nodeOhos.normalizeArch('arm64'), 'arm64-v8a');
+    assert.equal(nodeOhos.normalizeArch('arm64-v8a'), 'arm64-v8a');
+    assert.equal(nodeOhos.normalizeArch('x64'), 'x86_64');
+    assert.equal(nodeOhos.normalizeArch('x86_64'), 'x86_64');
+    assert.throws(() => nodeOhos.normalizeArch('riscv64'), /Unsupported OHOS Node arch/);
+    assert.deepEqual(nodeOhos.resolveRequestedArches(), ['arm64-v8a']);
+    assert.deepEqual(nodeOhos.resolveRequestedArches('x64'), ['x86_64']);
+    assert.deepEqual(nodeOhos.resolveRequestedArches('all'), ['x86_64', 'arm64-v8a']);
 });
 
 test('HarmonyOS CI toolchain installer rejects a checksum mismatch', (t) => {

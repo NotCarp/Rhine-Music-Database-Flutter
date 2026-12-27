@@ -67,9 +67,35 @@ function ensure(arch) {
     return destination;
 }
 
-const requested = process.argv[2] || 'x86_64';
-const arches =
-    requested === 'all' ? ['x86_64', 'arm64-v8a'] : [requested === 'arm64' ? 'arm64-v8a' : requested];
-for (const arch of arches) {
-    ensure(arch);
+function normalizeArch(value) {
+    const arch = {
+        arm64: 'arm64-v8a',
+        'arm64-v8a': 'arm64-v8a',
+        x64: 'x86_64',
+        x86_64: 'x86_64',
+    }[value];
+    if (!arch) {
+        throw new Error(`Unsupported OHOS Node arch: ${value}`);
+    }
+    return arch;
 }
+
+function resolveRequestedArches(requested = 'arm64') {
+    return requested === 'all' ? ['x86_64', 'arm64-v8a'] : [normalizeArch(requested)];
+}
+
+function main() {
+    const arches = resolveRequestedArches(process.argv[2]);
+    for (const arch of arches) {
+        ensure(arch);
+    }
+}
+
+if (require.main === module) {
+    main();
+}
+
+module.exports = {
+    normalizeArch,
+    resolveRequestedArches,
+};
