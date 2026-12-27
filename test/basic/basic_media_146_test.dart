@@ -79,6 +79,9 @@ void main() {
         'artist': 'Ikimono-gakari',
         'album': 'Blue Bird',
         'coverPath': '',
+        'volume': 1.0,
+        'loopStatus': 'Playlist',
+        'shuffle': false,
       });
       expect(adapter.published, isTrue);
       expect(adapter.lastError, isNull);
