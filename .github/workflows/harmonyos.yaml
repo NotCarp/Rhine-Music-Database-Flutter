@@ -1,0 +1,479 @@
+name: HarmonyOS Build
+
+on:
+  push:
+    branches:
+      - mainline
+      - hos/entrypoints
+  pull_request:
+    paths:
+      - '.github/workflows/harmonyos.yaml'
+      - '.gitmodules'
+      - 'CMakeLists.txt'
+      - 'Qt/**'
+      - 'cmake/**'
+      - 'linux/**'
+      - 'ohos/**'
+      - 'scripts/**'
+      - 'lib/**'
+      - 'test/**'
+      - 'MusicBridge/**'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harmonyos-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RHINE_BUILD_JOBS: '4'
+  RHINE_HARMONY_ROOT: ${{ github.workspace }}/output/toolchains/harmonyos/command-line-tools
+  RHINE_OHOS_COMMAND_LINE_TOOLS_ARCHIVE: ${{ github.workspace }}/output/toolchains/harmonyos/commandline-tools-linux-x64-26.0.1.450.zip
+  RHINE_OHOS_COMMAND_LINE_TOOLS_SHA256: a884ba67162d1678a352fbe4eddb233042953429b5bd93802232e0feeb2022c3
+  HOS_SDK_HOME: ${{ github.workspace }}/output/toolchains/harmonyos/command-line-tools/sdk
+  DEVECO_SDK_HOME: ${{ github.workspace }}/output/toolchains/harmonyos/command-line-tools/sdk
+  OHOS_SDK_HOME: ${{ github.workspace }}/output/toolchains/harmonyos/command-line-tools/sdk/default/openharmony
+  DEVECO_NODE_HOME: ${{ github.workspace }}/output/toolchains/harmonyos/command-line-tools/tool/node
+  NODE_HOME: ${{ github.workspace }}/output/toolchains/harmonyos/command-line-tools/tool/node
+  JAVA_HOME: ${{ github.workspace }}/output/toolchains/harmonyos/command-line-tools/tool/jre
+
+jobs:
+  contract:
+    name: HarmonyOS contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Check out OHOS Flutter submodules for tests
+        shell: bash
+        run: |
+          git submodule update --init --depth 1 \
+            third_party/Flick \
+            third_party/ohos/flutter \
+            third_party/ohos/flutter-packages \
+            third_party/ohos/flutter-packages-ui
+          git -C third_party/ohos/flutter fetch --depth 1 origin \
+            refs/tags/3.50.0+ohos-0.0.1-pre:refs/tags/3.50.0+ohos-0.0.1-pre
+          git -C third_party/ohos/flutter-packages-ui sparse-checkout set \
+            packages/material_ui packages/cupertino_ui
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install npm dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Test HarmonyOS build scripts
+        run: |
+          node --test test/ohos-build-scripts.test.cjs
+          npm run test:ohos -- --online
+
+  toolchain:
+    name: HarmonyOS SDK 26.0.1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Cache HarmonyOS Command Line Tools
+        id: tools-cache
+        uses: actions/cache@v4
+        with:
+          path: output/toolchains/harmonyos/command-line-tools
+          key: harmonyos-command-line-tools-${{ runner.os }}-${{ runner.arch }}-26.0.1.450-${{ env.RHINE_OHOS_COMMAND_LINE_TOOLS_SHA256 }}
+
+      - name: Resolve official Command Line Tools URL
+        id: tools-url
+        if: steps.tools-cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          RHINE_OHOS_TOOL_METADATA_URL: >-
+            ${{ vars.RHINE_OHOS_COMMAND_LINE_TOOLS_METADATA_URL ||
+                'https://raw.githubusercontent.com/hhtczengjing/ohos_command_line_tools/a1718ad55585ec5ebb1b2f378792035cdb75086b/versions/26.0.1.450.json' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "$RHINE_OHOS_COMMAND_LINE_TOOLS_ARCHIVE")"
+          curl --fail --location --silent --show-error --retry 3 --retry-all-errors \
+            --max-time 60 --output "$RUNNER_TEMP/ohos-tools-metadata.json" \
+            "$RHINE_OHOS_TOOL_METADATA_URL"
+          node - "$RUNNER_TEMP/ohos-tools-metadata.json" <<'NODE'
+          const crypto = require('node:crypto');
+          const fs = require('node:fs');
+          const [metadataPath] = process.argv.slice(2);
+          const metadata = JSON.parse(fs.readFileSync(metadataPath, 'utf8'));
+          const packageInfo = metadata?.platforms?.['linux-x64'];
+          const expected = process.env.RHINE_OHOS_COMMAND_LINE_TOOLS_SHA256;
+          const download = new URL(packageInfo?.downloadUrl || '');
+          if (download.protocol !== 'https:') {
+              throw new Error('HarmonyOS Command Line Tools metadata has no HTTPS linux-x64 download URL');
+          }
+          if (download.hostname !== 'contentcenter-vali-drcn.dbankcdn.cn') {
+              throw new Error(`Unexpected HarmonyOS tool host: ${download.hostname}`);
+          }
+          if (packageInfo.sha256 !== expected) {
+              throw new Error(`Pinned SHA-256 changed: ${packageInfo.sha256}`);
+          }
+          if (Number(packageInfo.packageSize) !== 2950052161) {
+              throw new Error(`Unexpected HarmonyOS tool size: ${packageInfo.packageSize}`);
+          }
+          if (download.pathname.endsWith(`/${packageInfo.packageName}`) === false) {
+              throw new Error('HarmonyOS tool metadata filename mismatch');
+          }
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `url=${download.toString()}\n`);
+          NODE
+
+      - name: Install HarmonyOS Command Line Tools
+        if: steps.tools-cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          RHINE_OHOS_COMMAND_LINE_TOOLS_URL: ${{ steps.tools-url.outputs.url }}
+        run: |
+          set -euo pipefail
+          curl --fail --location --silent --show-error --retry 3 --retry-all-errors \
+            --connect-timeout 30 --max-time 1800 \
+            --referer https://developer.huawei.com/ \
+            --user-agent Mozilla/5.0 \
+            --output "$RHINE_OHOS_COMMAND_LINE_TOOLS_ARCHIVE.part" \
+            "$RHINE_OHOS_COMMAND_LINE_TOOLS_URL"
+          mv "$RHINE_OHOS_COMMAND_LINE_TOOLS_ARCHIVE.part" "$RHINE_OHOS_COMMAND_LINE_TOOLS_ARCHIVE"
+          node scripts/install-ohos-ci-toolchain.cjs
+          rm -f "$RHINE_OHOS_COMMAND_LINE_TOOLS_ARCHIVE"
+
+      - name: Verify cached toolchain
+        if: steps.tools-cache.outputs.cache-hit == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/install-ohos-ci-toolchain.cjs
+
+  native-deps:
+    name: ${{ matrix.arch }} native dependencies
+    needs: toolchain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x64]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+          fetch-depth: 0
+
+      - name: Restore HarmonyOS Command Line Tools
+        uses: actions/cache@v4
+        with:
+          path: output/toolchains/harmonyos/command-line-tools
+          key: harmonyos-command-line-tools-${{ runner.os }}-${{ runner.arch }}-26.0.1.450-${{ env.RHINE_OHOS_COMMAND_LINE_TOOLS_SHA256 }}
+          fail-on-cache-miss: true
+
+      - name: Check out Qt sources
+        shell: bash
+        run: |
+          git submodule update --init --depth 1 \
+            third_party/qt/qtbase \
+            third_party/qt/qtdeclarative \
+            third_party/qt/qtmultimedia \
+            third_party/qt/qtsvg \
+            third_party/qt/qtshadertools
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install npm dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Install Qt 6.12.1 host tools
+        id: install-qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.12.1'
+          arch: linux_gcc_64
+          aqtsource: git+https://github.com/miurahr/aqtinstall.git@076e1659807d0b362a3ed684d54c2e9c775eb9c7
+          modules: qtshadertools qtmultimedia
+          cache: true
+
+      - name: Install host build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build make perl pkg-config libfontconfig1-dev libfreetype-dev \
+            libxkbcommon-dev libvulkan-dev libssl-dev libzstd-dev unzip curl
+
+      - name: Compute OHOS dependency cache key
+        id: cache-keys
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            for module in qtbase qtdeclarative qtmultimedia qtsvg qtshadertools; do
+              echo "$module $(git rev-parse HEAD:third_party/qt/$module)"
+            done
+            sha256sum \
+              scripts/build-qt-ohos.cjs \
+              scripts/qt-ohos-patches.cjs \
+              scripts/build-openssl-ohos.cjs \
+              scripts/build-node-ohos.cjs \
+              vendor/openssl/source.json
+            echo "host-qt 6.12.1 linux_gcc_64"
+            echo "harmonyos-sdk 26.0.1"
+          } > "$RUNNER_TEMP/ohos-toolchain-key.txt"
+          echo "keyable=$(sha256sum "$RUNNER_TEMP/ohos-toolchain-key.txt" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Resolve target ABI
+        id: abi
+        shell: bash
+        run: |
+          if [[ "${{ matrix.arch }}" == "x64" ]]; then
+            echo "abi=x86_64" >> "$GITHUB_OUTPUT"
+          else
+            echo "abi=arm64-v8a" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore OHOS Qt/OpenSSL/Node dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            output/dependencies/qt-ohos-${{ steps.abi.outputs.abi }}
+            output/dependencies/openssl-ohos-${{ steps.abi.outputs.abi }}
+            output/dependencies/openssl-3.5.9.tar.gz
+            output/dependencies/openssl-ohos-src-${{ steps.abi.outputs.abi }}
+            output/dependencies/node-ohos/${{ steps.abi.outputs.abi }}
+            output/dependencies/node-addon-api
+          key: harmonyos-deps-${{ runner.os }}-${{ matrix.arch }}-qt6.12.1-${{ steps.cache-keys.outputs.keyable }}
+
+      - name: Build native OHOS dependencies
+        shell: bash
+        env:
+          RHINE_OHOS_NODE_MIRROR: ''
+          RHINE_OHOS_QT: ${{ github.workspace }}/output/dependencies/qt-ohos-${{ steps.abi.outputs.abi }}
+          RHINE_HOST_QT: ${{ steps.install-qt.outputs.qt-root-dir }}
+        run: |
+          set -euo pipefail
+          npm run build:node:ohos -- ${{ matrix.arch }}
+          npm run build:openssl:ohos -- --arch=${{ matrix.arch }}
+          npm run build:qt:ohos -- --arch=${{ matrix.arch }}
+
+  build:
+    name: ${{ matrix.arch }} ${{ matrix.mode }} unsigned
+    needs: [toolchain, contract, native-deps]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x64]
+        mode: [debug, release]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+          fetch-depth: 0
+
+      - name: Restore HarmonyOS Command Line Tools
+        uses: actions/cache@v4
+        with:
+          path: output/toolchains/harmonyos/command-line-tools
+          key: harmonyos-command-line-tools-${{ runner.os }}-${{ runner.arch }}-26.0.1.450-${{ env.RHINE_OHOS_COMMAND_LINE_TOOLS_SHA256 }}
+          fail-on-cache-miss: true
+
+      - name: Check out HarmonyOS build submodules
+        shell: bash
+        run: |
+          git submodule update --init --depth 1 \
+            third_party/Flick \
+            third_party/ohos/flutter \
+            third_party/ohos/flutter-packages \
+            third_party/ohos/flutter-packages-ui
+          git -C third_party/ohos/flutter fetch --depth 1 origin \
+            refs/tags/3.50.0+ohos-0.0.1-pre:refs/tags/3.50.0+ohos-0.0.1-pre
+          git -C third_party/ohos/flutter-packages-ui sparse-checkout set \
+            packages/material_ui packages/cupertino_ui
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install npm dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Install Qt 6.12.1 host tools
+        id: install-qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.12.1'
+          arch: linux_gcc_64
+          aqtsource: git+https://github.com/miurahr/aqtinstall.git@076e1659807d0b362a3ed684d54c2e9c775eb9c7
+          modules: qtshadertools qtmultimedia
+          cache: true
+
+      - name: Install host build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build make perl pkg-config libfontconfig1-dev libfreetype-dev \
+            libxkbcommon-dev libvulkan-dev libssl-dev libzstd-dev unzip curl
+
+      - name: Compute OHOS dependency cache key
+        id: cache-keys
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            for module in qtbase qtdeclarative qtmultimedia qtsvg qtshadertools; do
+              echo "$module $(git rev-parse HEAD:third_party/qt/$module)"
+            done
+            sha256sum \
+              scripts/build-qt-ohos.cjs \
+              scripts/qt-ohos-patches.cjs \
+              scripts/build-openssl-ohos.cjs \
+              scripts/build-node-ohos.cjs \
+              vendor/openssl/source.json
+            echo "host-qt 6.12.1 linux_gcc_64"
+            echo "harmonyos-sdk 26.0.1"
+          } > "$RUNNER_TEMP/ohos-toolchain-key.txt"
+          echo "keyable=$(sha256sum "$RUNNER_TEMP/ohos-toolchain-key.txt" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Resolve target ABI
+        id: abi
+        shell: bash
+        run: |
+          if [[ "${{ matrix.arch }}" == "x64" ]]; then
+            echo "abi=x86_64" >> "$GITHUB_OUTPUT"
+          else
+            echo "abi=arm64-v8a" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Compute Flutter OHOS cache key
+        id: flutter-cache-keys
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            for module in flutter flutter-packages flutter-packages-ui; do
+              echo "$module $(git rev-parse HEAD:third_party/ohos/$module)"
+            done
+            sha256sum \
+              pubspec.lock \
+              scripts/ohos-deps.cjs \
+              scripts/build-flutter-ohos.cjs \
+              scripts/install-ohos-ci-toolchain.cjs \
+              .gitmodules
+          } > "$RUNNER_TEMP/ohos-flutter-cache-key.txt"
+          echo "keyable=$(sha256sum "$RUNNER_TEMP/ohos-flutter-cache-key.txt" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore OHOS Qt/OpenSSL dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            output/dependencies/qt-ohos-${{ steps.abi.outputs.abi }}
+            output/dependencies/openssl-ohos-${{ steps.abi.outputs.abi }}
+            output/dependencies/openssl-3.5.9.tar.gz
+            output/dependencies/openssl-ohos-src-${{ steps.abi.outputs.abi }}
+            output/dependencies/node-ohos/${{ steps.abi.outputs.abi }}
+            output/dependencies/node-addon-api
+          key: harmonyos-deps-${{ runner.os }}-${{ matrix.arch }}-qt6.12.1-${{ steps.cache-keys.outputs.keyable }}
+          fail-on-cache-miss: true
+
+      - name: Restore Flutter OHOS caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            output/ohos-work/home/.pub-cache
+            output/ohos-work/home/.ohpm
+            output/ohos-work/home/.hvigor
+            third_party/ohos/flutter/bin/cache
+            third_party/ohos/flutter/packages/flutter_tools/.dart_tool
+          key: harmonyos-flutter-${{ runner.os }}-${{ runner.arch }}-${{ steps.flutter-cache-keys.outputs.keyable }}
+
+      - name: Precache OHOS Flutter engine artifacts on cold cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f third_party/ohos/flutter/bin/cache/artifacts/engine/ohos-arm64/arm64_v8a_debug.har || \
+                ! -f third_party/ohos/flutter/bin/cache/artifacts/engine/ohos-x64/x86_64_debug.har || \
+                ! -f third_party/ohos/flutter/bin/cache/artifacts/engine/ohos-arm64-release/arm64_v8a_release.har || \
+                ! -f third_party/ohos/flutter/bin/cache/artifacts/engine/ohos-x64-release/x86_64_release.har ]]; then
+            third_party/ohos/flutter/bin/flutter --suppress-analytics precache --ohos
+          fi
+
+      - name: Build HarmonyOS HAP (shared with local)
+        shell: bash
+        env:
+          RHINE_OHOS_QT: ${{ github.workspace }}/output/dependencies/qt-ohos-${{ steps.abi.outputs.abi }}
+          RHINE_HOST_QT: ${{ steps.install-qt.outputs.qt-root-dir }}
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.mode }}" == "debug" ]]; then
+            npm run build:flutter:ohos -- --debug --online --arch=${{ matrix.arch }}
+          else
+            npm run build:flutter:ohos -- --online --arch=${{ matrix.arch }}
+          fi
+
+      - name: Verify unsigned HAP
+        shell: bash
+        run: |
+          set -euo pipefail
+          hap=build/ohos/hap/entry-default-unsigned.hap
+          test -f "$hap"
+          entries="$(unzip -Z1 "$hap")"
+          abi="${{ steps.abi.outputs.abi }}"
+          other_abi="$([[ "$abi" == "x86_64" ]] && echo arm64-v8a || echo x86_64)"
+          if grep -q "^libs/${other_abi}/" <<< "$entries"; then
+            echo "::error::HAP contains non-target ABI ${other_abi}"
+            exit 1
+          fi
+          for required in \
+            "libs/${abi}/libflutter.so" \
+            "libs/${abi}/libRhineMusicDatabase.so" \
+            "libs/${abi}/libnode.so.137" \
+            "libs/${abi}/libc++_shared.so" \
+            "libs/${abi}/libqohos.so" \
+            "libs/${abi}/librhine_node.so" \
+            "resources/rawfile/qml/Main.qml" \
+            "resources/rawfile/MusicBridge/worker.cjs" \
+            "resources/rawfile/MusicBridge/ios-runtime.cjs"; do
+            if ! grep -qx "$required" <<< "$entries"; then
+              echo "::error::HAP missing required entry: $required"
+              exit 1
+            fi
+          done
+          if [[ "${{ matrix.mode }}" == "debug" ]]; then
+            grep -qx 'resources/rawfile/flutter_assets/kernel_blob.bin' <<< "$entries"
+          else
+            grep -qx "libs/${abi}/libapp.so" <<< "$entries"
+          fi
+          if grep -Eqi '^(META-INF/.*\.(RSA|DSA|EC|SF)|CERT\.|SIGNATURE|.*\.p7b$)' <<< "$entries"; then
+            echo "::error::Unsigned HAP unexpectedly contains a signature block"
+            exit 1
+          fi
+
+      - name: Upload unsigned HAP
+        uses: actions/upload-artifact@v4
+        with:
+          name: RMD-harmonyos-${{ matrix.arch }}-${{ matrix.mode }}-unsigned
+          path: build/ohos/hap/entry-default-unsigned.hap
+          if-no-files-found: error
+          compression-level: 0
