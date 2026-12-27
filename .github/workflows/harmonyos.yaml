@@ -55,6 +55,7 @@ jobs:
         shell: bash
         run: |
           git submodule update --init --depth 1 \
+            third_party/Flick \
             third_party/ohos/flutter \
             third_party/ohos/flutter-packages \
             third_party/ohos/flutter-packages-ui
@@ -295,6 +296,7 @@ jobs:
         shell: bash
         run: |
           git submodule update --init --depth 1 \
+            third_party/Flick \
             third_party/ohos/flutter \
             third_party/ohos/flutter-packages \
             third_party/ohos/flutter-packages-ui
