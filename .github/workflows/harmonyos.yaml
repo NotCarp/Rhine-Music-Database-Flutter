@@ -200,6 +200,7 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Install Qt 6.12.1 host tools
+        id: install-qt
         uses: jurplel/install-qt-action@v4
         with:
           version: '6.12.1'
@@ -264,7 +265,7 @@ jobs:
         env:
           RHINE_OHOS_NODE_MIRROR: ''
           RHINE_OHOS_QT: ${{ github.workspace }}/output/dependencies/qt-ohos-${{ steps.abi.outputs.abi }}
-          RHINE_HOST_QT: ${{ env.QT_ROOT_DIR }}
+          RHINE_HOST_QT: ${{ steps.install-qt.outputs.qt-root-dir }}
         run: |
           set -euo pipefail
           npm run build:node:ohos -- ${{ matrix.arch }}
@@ -317,6 +318,7 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Install Qt 6.12.1 host tools
+        id: install-qt
         uses: jurplel/install-qt-action@v4
         with:
           version: '6.12.1'
@@ -421,7 +423,7 @@ jobs:
         shell: bash
         env:
           RHINE_OHOS_QT: ${{ github.workspace }}/output/dependencies/qt-ohos-${{ steps.abi.outputs.abi }}
-          RHINE_HOST_QT: ${{ env.QT_ROOT_DIR }}
+          RHINE_HOST_QT: ${{ steps.install-qt.outputs.qt-root-dir }}
         run: |
           set -euo pipefail
           if [[ "${{ matrix.mode }}" == "debug" ]]; then
