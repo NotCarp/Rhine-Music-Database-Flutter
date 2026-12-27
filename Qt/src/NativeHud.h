@@ -173,6 +173,7 @@ class NativeHud : public QObject {
     bool flickSettings(double stageVelocity);
     bool stopCompactFlick();
     bool compactArchiveScrolling() const;
+    void setArchiveSwipe(const QString &token, double distance);
     void dragCompactScroll(double stageDistance, const QString &discoverRail);
     bool flickCompactScroll(double stageVelocity, const QString &discoverRail);
     bool animating(double time) const;
@@ -632,6 +633,11 @@ class NativeHud : public QObject {
     QVector<Row> m_rows;
     QString m_resultSignature;
     double m_resultStart = 0;
+    QString archiveSwipeScope() const;
+    bool canRemoveArchiveTrack() const;
+    void archiveSwipeAction(const QString &action);
+    QString m_archiveSwipeToken;
+    double m_archiveSwipeDistance = 0.;
     ResponsiveHudLayout m_responsive;
     ResponsiveHudTransition m_mobileTransition;
     enum class LandscapePage { None, Archive, TrackList, Song, Comments, Lyrics, Collection, Viewer };

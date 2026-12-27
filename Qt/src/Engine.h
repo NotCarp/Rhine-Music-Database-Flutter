@@ -189,6 +189,7 @@ class Engine : public QObject {
     Q_INVOKABLE void dragSettings(double stageDistance);
     Q_INVOKABLE void flickSettings(double stageVelocity);
     Q_INVOKABLE bool stopCompactFlick();
+    Q_INVOKABLE void setArchiveSwipe(QString token, double distance);
     Q_INVOKABLE void dragCompactScroll(double stageDistance, QString discoverRail);
     Q_INVOKABLE bool scrollToTop();
     Q_INVOKABLE void flickCompactScroll(double stageVelocity, QString discoverRail);

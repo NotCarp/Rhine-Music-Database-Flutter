@@ -248,7 +248,65 @@ Item {
         property string hoverAction: ""
         property bool outsideTolerance: false
 
-        function actionAt(mouseX, mouseY) {
+        property string swipeToken: ""
+        property string pressedToken: ""
+        property real reveal: 0
+        property real initialReveal: 0
+        property real swipeWidth: 0
+        property real pressedWidth: 0
+        readonly property real swipeUnit: root.stage.stageScale * (root.backend.state.compactUnit || 1)
+        Connections {
+            target: root.backend
+            enabled: compactScrollInput.swipeToken !== ""
+            function onHitsChanged() {
+                Qt.callLater(compactScrollInput.checkSwipeRow);
+            }
+        }
+        function checkSwipeRow() {
+            if (swipeToken && !root.backend.hits.some(hit => hit.swipeToken === swipeToken && hit.swipeWidth === swipeWidth)) {
+                resetSwipe();
+            }
+        }
+        onRevealChanged: {
+            if (swipeToken !== "") {
+                root.backend.setArchiveSwipe(swipeToken, reveal);
+            }
+        }
+        NumberAnimation {
+            id: settle
+            target: compactScrollInput
+            property: "reveal"
+            easing.type: to > 0 ? Easing.OutBack : Easing.InOutQuad
+            easing.overshoot: 1.1
+            duration: to > 0 ? 360 : 220
+            onFinished: {
+                if (to === 0) {
+                    compactScrollInput.resetSwipe();
+                }
+            }
+        }
+
+        function resetSwipe() {
+            settle.stop();
+            reveal = 0;
+            swipeToken = "";
+        }
+
+        function settleSwipe(open) {
+            settle.stop();
+            if (root.backend.state.reduced || (reveal === 0 && !open)) {
+                if (open) {
+                    reveal = swipeWidth;
+                } else {
+                    resetSwipe();
+                }
+                return;
+            }
+            settle.to = open ? swipeWidth : 0;
+            settle.start();
+        }
+
+        function hitAt(mouseX, mouseY) {
             const stageX = (x + mouseX) / root.stage.stageScale;
             const stageY = (y + mouseY) / root.stage.stageScale;
             const hits = root.backend.hits;
@@ -256,10 +314,10 @@ Item {
                 const hit = hits[index];
                 if (stageX >= hit.x && stageX <= hit.x + hit.width &&
                     stageY >= hit.y && stageY <= hit.y + hit.height) {
-                    return hit.action;
+                    return hit;
                 }
             }
-            return "";
+            return {};
         }
 
         function finishGesture(released, mouseX, mouseY) {
@@ -272,7 +330,22 @@ Item {
             if (archiveGesture) {
                 root.backend.action("mobile:archive-release");
             }
+            if (axisLock === "swipe") {
+                const speed = Date.now() - lastMoveMs <= 90 ? velocity : 0;
+                settleSwipe(released && reveal + speed * .12 > swipeWidth / 2);
+                return;
+            }
             if (!released) {
+                resetSwipe();
+                return;
+            }
+            if (axisLock === "" && swipeToken !== "") {
+                if (action.startsWith("mobile:swipe-") && hitAt(mouseX, mouseY).action === action) {
+                    root.backend.action(action);
+                    resetSwipe();
+                } else {
+                    settleSwipe(false);
+                }
                 return;
             }
             if (axisLock === "" && action !== "") {
@@ -301,7 +374,11 @@ Item {
             outsideTolerance = false;
             scrollGroup = discover ? root.discoverGroupAt((x + mouse.x) / root.stage.stageScale,
                 (y + mouse.y) / root.stage.stageScale) : "";
-            pressedAction = stoppedFlick ? "" : actionAt(mouse.x, mouse.y);
+            const hit = hitAt(mouse.x, mouse.y);
+            pressedAction = stoppedFlick ? "" : (hit.action || "");
+            pressedToken = archiveGesture ? (hit.swipeToken || "") : "";
+            pressedWidth = hit.swipeWidth || 0;
+            initialReveal = pressedToken === swipeToken ? reveal : 0;
             if (archiveGesture) {
                 root.backend.pointer("pointercancel", 0, 0);
                 root.backend.action("mobile:archive-begin");
@@ -310,7 +387,7 @@ Item {
 
         onPositionChanged: function (mouse) {
             if (!gestureActive) {
-                hoverAction = actionAt(mouse.x, mouse.y);
+                hoverAction = hitAt(mouse.x, mouse.y).action || "";
                 return;
             }
             if (axisLock === "") {
@@ -322,35 +399,58 @@ Item {
                 if (dx > 6) {
                     pressedAction = "";
                 }
-                if ((discover ? Math.max(dx, dy) : dy) <= 6) {
+                if ((discover || pressedToken ? Math.max(dx, dy) : dy) <= 6) {
                     return;
                 }
-                axisLock = dx > dy && scrollGroup !== "" ? "x" : "y";
+                if (pressedToken && dx > dy) {
+                    settle.stop();
+                    if (swipeToken !== pressedToken) {
+                        resetSwipe();
+                        swipeWidth = pressedWidth;
+                        swipeToken = pressedToken;
+                    }
+                    axisLock = "swipe";
+                } else {
+                    axisLock = dx > dy && scrollGroup !== "" ? "x" : "y";
+                    if (swipeToken !== "") {
+                        settleSwipe(false);
+                    }
+                }
             }
-            const horizontal = axisLock === "x";
+            const horizontal = axisLock === "x" || axisLock === "swipe";
             const delta = horizontal ? mouse.x - previousX : mouse.y - previousY;
             previousX = mouse.x;
             previousY = mouse.y;
             if (delta === 0) {
                 return;
             }
-            const distance = -delta / root.stage.stageScale;
+            const distance = -delta / (axisLock === "swipe" ? swipeUnit : root.stage.stageScale);
             const now = Date.now();
             const elapsed = Math.max(8, now - lastMoveMs);
             const sample = distance * 1000 / elapsed;
             // 反向拖动立即采用新方向；连续同向采样对短时抖动做平滑。
             velocity = sample * velocity <= 0 || elapsed > 90 ? sample : .65 * sample + .35 * velocity;
             lastMoveMs = now;
+            if (axisLock === "swipe") {
+                const raw = initialReveal + (originX - mouse.x) / swipeUnit;
+                const extra = Math.max(0, raw - swipeWidth);
+                reveal = Math.max(0, Math.min(swipeWidth, raw)) + 70 * extra / (extra + 140);
+                return;
+            }
             root.backend.dragCompactScroll(distance, horizontal ? scrollGroup : "");
         }
 
         onReleased: function (mouse) { finishGesture(visible, mouse.x, mouse.y); }
         onCanceled: finishGesture(false)
         onExited: hoverAction = ""
-        onGestureScopeChanged: finishGesture(false)
+        onGestureScopeChanged: {
+            finishGesture(false);
+            resetSwipe();
+        }
         onVisibleChanged: {
             if (!visible) {
                 finishGesture(false);
+                resetSwipe();
             }
         }
         onWheel: function (wheel) {

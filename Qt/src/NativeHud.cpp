@@ -1239,15 +1239,20 @@ void NativeHud::drawQueueFeedback(double stageWidth) {
     const auto end = std::make_reverse_iterator(hits.cbegin());
     const auto target = std::find_if(
         first, end, [](const auto &entry) { return entry.toObject().value("action") == "player:open"; });
-    if (target == end) {
-        return;
-    }
-    const auto queue = (*target).toObject();
     const bool compact = m_responsive.compact();
+    // 竖屏资料库的迷你播放条没有队列入口，操作提示改为锚定播放条上缘。
+    if (target == end && (!compact || frame["mode"] != "archive")) return;
+    const auto queue = target == end ? m_responsive.state(sourceState())["playerBounds"].toObject()
+                                     : (*target).toObject();
     const double unit = compact ? m_responsive.unit() : 1.;
     const double designWidth = compact ? 393. : stageWidth;
     const double fontSize = compact ? 14. : 19.;
-    const auto bounds = m_glyphs->bounds(m_queueFeedback, fontSize, "demibold");
+    auto message = m_queueFeedback;
+    auto bounds = m_glyphs->bounds(message, fontSize, "demibold");
+    if (compact && frame["mode"] == "archive" && bounds["width"].toDouble() > designWidth - 67.) {
+        message = message.left(20) + QStringLiteral("…");
+        bounds = m_glyphs->bounds(message, fontSize, "demibold");
+    }
     const double height = std::max(compact ? 34. : 44., bounds["height"].toDouble() + 16.);
     const double width = bounds["width"].toDouble() + 43.;
     const double anchorX = (queue["x"].toDouble() + queue["width"].toDouble() / 2) / unit;
@@ -1301,7 +1306,7 @@ void NativeHud::drawQueueFeedback(double stageWidth) {
         op({"path", outline, 1., edge});
     }
     fill(12., (height - 14.) / 2, 2., 14., accent);
-    text(m_queueFeedback, 23. - bounds["x"].toDouble(),
+    text(message, 23. - bounds["x"].toDouble(),
          (height - bounds["height"].toDouble()) / 2 - bounds["y"].toDouble(), fontSize, "demibold", 0.,
          foreground);
     restore();
@@ -1477,6 +1482,13 @@ void NativeHud::drawMobile(double time, const QString &scope, double stageWidth)
         mobile["archiveArtwork"] = images;
     }
     mobile["archiveOverviewProgress"] = frame["archiveOverview"].toDouble();
+    if (archiveVisible && !archiveOverview && !commentsMode) {
+        mobile["swipeScope"] = archiveSwipeScope();
+        mobile["canRemoveArchiveTrack"] = canRemoveArchiveTrack();
+        mobile["archiveWriteBusy"] = m_music->writeLoading;
+        mobile["swipeToken"] = m_archiveSwipeToken;
+        mobile["swipeDistance"] = m_archiveSwipeDistance;
+    }
     mobile["archiveRows"] = archiveItems;
     mobile["archiveRawIndices"] = archiveRawIndices;
     mobile["canPlayArchive"] = !archiveItems.isEmpty() && archiveItems.first().toObject()["kind"] == "song";

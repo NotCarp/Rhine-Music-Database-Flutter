@@ -1569,6 +1569,11 @@ void NativeHud::action(QString value) {
         commentsScroll = 0;
         return;
     }
+    if (value.startsWith("mobile:swipe-next:") || value.startsWith("mobile:swipe-remove:") ||
+        value.startsWith("mobile:swipe-busy:")) {
+        archiveSwipeAction(value);
+        return;
+    }
     if (m_responsive.compact() && value == "mobile:play-archive") {
         m_music->playDirectory(true);
         return;

@@ -264,7 +264,10 @@ class MusicLibrary : public QObject {
     bool canRegenerateLogin() const;
     void mutate(QString route, QJsonObject values, std::function<void(QJsonObject)> success,
                 Completion done = {});
-    void like(QJsonObject value = {});
+    bool viewingFavoriteSongs() const;
+    enum class LikeAction { Toggle, Remove };
+    void like(QJsonObject value = {}, LikeAction action = LikeAction::Toggle, Completion done = {});
+    void removeArchiveTrack(const QJsonObject &song);
     void subscribe(QJsonObject value = {});
     void playlistForm(QString kind, QString name, QString id = {}, Completion done = {});
     void playlistTrack(QString id, QJsonObject value = {}, bool remove = false, Completion done = {});
@@ -376,6 +379,7 @@ class MusicLibrary : public QObject {
 #endif
     void refreshAccountFeatures();
     bool canEditPlaylist(const QJsonObject &value) const;
+    bool canRemovePlaylistTrack(const QJsonObject &value) const;
     bool canMutate(const QString &route) const;
     bool supportsOperation(const QString &operation) const;
     bool commentsAvailable() const;
@@ -424,6 +428,8 @@ class MusicLibrary : public QObject {
         bool needsRevalidation = false;
         ArchivePlaylistState retryState = ArchivePlaylistState::None;
         bool refreshing = false;
+        QSet<QString> removedAppleTrackIds;
+        int removalReadAttempt = 0;
     };
     bool m_archiveInitialized = false;
     bool m_archiveRefreshScheduled = false;
@@ -485,6 +491,11 @@ class MusicLibrary : public QObject {
     void appleFavoriteAdded(const QJsonObject &song);
     void scheduleAppleFavorites(int attempt = 0);
     QJsonArray m_pendingAppleFavorites;
+    QSet<QString> m_removedAppleFavorites;
+    std::weak_ptr<MusicDirectory> m_removingFrom;
+    MusicApi::Valid m_pendingLikedRefresh;
+    bool discardOldLikedRead(int lane);
+    void resumeLikedRefresh();
     ApplePlaylistRefresh m_applePlaylists;
     quint64 m_appleFavoriteRefresh = 0;
     void activateArchiveColumn(const QString &key, bool play = false, bool preserveDetail = false,

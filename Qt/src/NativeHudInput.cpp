@@ -22,6 +22,70 @@ void NativeHud::reportArchiveScroll() {
     }
 }
 
+QString NativeHud::archiveSwipeScope() const {
+    const auto account = QString::number(m_music->accountGeneration()) + ":" + m_music->provider + ":";
+    if (isLikedArchive()) {
+        return account + "liked:" + m_likedArchiveSort + ":";
+    }
+    const auto folder = m_music->directory;
+    if (!folder) {
+        return {};
+    }
+    const auto kind = folder->item["kind"].toString();
+    if (kind != "playlist" && kind != "album") {
+        return {};
+    }
+    const auto id = folder->item["id"].toString(folder->item["key"].toString());
+    return account + kind + ":" + id.toUtf8().toHex() + ":" + folder->sortField +
+           (folder->sortDescending ? ":desc:" : ":asc:");
+}
+
+bool NativeHud::canRemoveArchiveTrack() const {
+    if (m_music->viewingFavoriteSongs()) {
+        if (m_music->isLocal() || m_music->isSiren()) {
+            return m_music->collections != nullptr;
+        }
+        return !m_music->uid.isEmpty() && !m_music->accountExpired && m_music->canMutate("/like");
+    }
+    const auto folder = m_music->directory;
+    return folder && m_music->canRemovePlaylistTrack(folder->item);
+}
+
+void NativeHud::setArchiveSwipe(const QString &token, double distance) {
+    m_archiveSwipeToken = token;
+    m_archiveSwipeDistance = std::isfinite(distance) ? std::clamp(distance, 0., 180.) : 0.;
+}
+
+void NativeHud::archiveSwipeAction(const QString &action) {
+    const auto token = action.section(':', 2);
+    if (!m_responsive.compact() || frame["mode"] != "archive" || !modal.isEmpty() || closing ||
+        lyricsMode || commentsMode || m_archiveOverviewSelection || token != m_archiveSwipeToken ||
+        m_archiveSwipeDistance <= 0.) {
+        return;
+    }
+    setArchiveSwipe({}, 0.);
+    const auto scope = archiveSwipeScope();
+    if (scope.isEmpty()) {
+        return;
+    }
+    // 按展示顺序重新校验歌曲，避免排序、切换账号或异步刷新后操作了同一位置的新曲目。
+    const int row = token.section(':', 0, 0).toInt();
+    const auto sourceRow = isLikedArchive() ? m_likedArchiveRawIndices.at(row).toInt(-1) : row;
+    const auto song = m_music->libraryItems().at(sourceRow).toObject();
+    const auto id = song["id"].toString();
+    if (song["kind"] != "song" || id.isEmpty() || token != QString::number(row) + ":" + scope + id) {
+        return;
+    }
+    if (action.startsWith("mobile:swipe-next:")) {
+        showQueueFeedback(true, m_music->player.enqueue(song, true));
+    } else if (action.startsWith("mobile:swipe-busy:") || m_music->writeLoading) {
+        emit m_music->favoriteFeedback(m_music->writeLoading ? QStringLiteral("正在同步，请稍后再试")
+                                                          : QStringLiteral("同步已完成，请重新左滑"));
+    } else if (canRemoveArchiveTrack()) {
+        m_music->removeArchiveTrack(song);
+    }
+}
+
 void NativeHud::dragCompactScroll(double stageDistance, const QString &discoverRail) {
     if (!m_responsive.compact() || compactSettingsOpen() || closing || frame["viewer"].toBool() ||
         !std::isfinite(stageDistance) || stageDistance == 0.) {

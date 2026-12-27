@@ -1517,6 +1517,19 @@ void MusicLibrary::replaceSourceList(int lane, QJsonArray nextItems) {
     }
 }
 
+bool MusicLibrary::discardOldLikedRead(int lane) {
+    if (lane != 1 || !m_pendingLikedRefresh || !m_pendingLikedRefresh()) return false;
+    completePersonal(lane);
+    return true;
+}
+
+// 收藏写入与个人库读取分别串行。两者都结束后，绕开缓存重新取第一页。
+void MusicLibrary::resumeLikedRefresh() {
+    if (!m_pendingLikedRefresh || personalLoading || writeLoading || accountLoading || restoringAccount) return;
+    auto valid = std::exchange(m_pendingLikedRefresh, {});
+    if (valid()) refreshPersonalInPlace(1);
+}
+
 /** 停留刷新：绕过元数据缓存拉取最新个人列表，在成功返回后再替换现有内容。 */
 void MusicLibrary::refreshPersonalInPlace(int lane) {
     if (isLocal() || isSiren() || uid.isEmpty() || lane < 1 || lane >= 5 || personalLoading || writeLoading ||
@@ -1526,6 +1539,7 @@ void MusicLibrary::refreshPersonalInPlace(int lane) {
     if (lane == 4 && !ProviderRegistry::instance().capability(provider, "likedAlbums", false)) {
         return;
     }
+    if (lane == 1) m_pendingLikedRefresh = {};
     personalLoading = true;
     m_sourceErrors[lane].clear();
     const auto token = m_accountGeneration;
@@ -1541,7 +1555,7 @@ void MusicLibrary::refreshPersonalInPlace(int lane) {
         api.call(
             "likedIDs", {user},
             [this, lane, user, alive](MusicReply result) {
-                if (uid != user) {
+                if (uid != user || discardOldLikedRead(lane)) {
                     return;
                 }
                 if (!result.ok()) {
@@ -1562,7 +1576,7 @@ void MusicLibrary::refreshPersonalInPlace(int lane) {
                 api.call(
                     "songs", {QJsonValue(chunk)},
                     [this, lane, user, ids, chunk](MusicReply songsResult) {
-                        if (uid != user) {
+                        if (uid != user || discardOldLikedRead(lane)) {
                             return;
                         }
                         if (!songsResult.ok()) {
@@ -1597,7 +1611,7 @@ void MusicLibrary::refreshPersonalInPlace(int lane) {
     api.call(
         operation, arguments,
         [this, lane, user](MusicReply result) {
-            if (uid != user) {
+            if (uid != user || discardOldLikedRead(lane)) {
                 return;
             }
             if (!result.ok()) {
@@ -1790,6 +1804,7 @@ void MusicLibrary::completePersonal(int lane, QString error) {
     if (pending > 0 && pending != lane && !samePlaylists && lists[pending].isEmpty()) {
         loadMoreSource(pending);
     }
+    resumeLikedRefresh();
     if (isAppleMusic() && m_applePlaylists.pending && !personalLoading) {
         refreshApplePlaylists();
     }
@@ -1812,7 +1827,7 @@ void MusicLibrary::loadLikedIDs(int lane, quint64 token, QString user) {
         api.call(
             "songs", {QJsonValue(chunk)},
             [this, lane, user, ids, chunk](MusicReply result) {
-                if (uid != user) {
+                if (uid != user || discardOldLikedRead(lane)) {
                     return;
                 }
                 if (!result.ok()) {
@@ -1865,6 +1880,10 @@ void MusicLibrary::loadMoreSource(int lane) {
         changed();
         return;
     }
+    if (lane == 1 && m_pendingLikedRefresh && m_pendingLikedRefresh()) {
+        resumeLikedRefresh();
+        return;
+    }
     if (lane > 0 && (restoringAccount || personalLoading)) {
         m_pendingLane = lane;
         changed();
@@ -1914,7 +1933,7 @@ void MusicLibrary::loadMoreSource(int lane) {
     api.call(
         operation, arguments,
         [this, lane, user](MusicReply result) {
-            if (uid != user) {
+            if (uid != user || discardOldLikedRead(lane)) {
                 return;
             }
             if (!result.ok()) {

@@ -251,7 +251,7 @@ struct AppleMusicImportBackend: PlaylistImportBackend {
         let library = MusicLibrary.shared
         var playlist = try await library.createPlaylist(name: name, description: description)
         let rawPlaylistID = playlist.id.rawValue
-        Resources.recordCreation(rawPlaylistID)
+        LibraryWrites.recordCreation(playlist)
 
         var succeeded = 0
         var processed = 0

@@ -392,11 +392,13 @@ jobs:
           cache: true
       - name: Install build dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Check MusicKit mock, lyrics and playback
+      - name: Check MusicKit creation records, mock, lyrics and playback
         shell: bash
         run: |
           swiftc -D USE_MUSICKIT_MOCK Qt/appstore/MusicKit/{Resources,MusicService,MockMusicKitService,LyricFormats,LyricSources,PlaybackState,PlaylistOutParser,TrackMatcher,PlaylistImporter}.swift Qt/tests/MusicKitChecks.swift -o "$RUNNER_TEMP/MusicKitChecks"
           "$RUNNER_TEMP/MusicKitChecks"
+          swiftc Qt/appstore/MusicKit/{Resources,MusicService,LyricFormats,LyricSources,PlaybackState,PlaylistOutParser,TrackMatcher,PlaylistImporter}.swift Qt/tests/MusicKitChecks.swift -o "$RUNNER_TEMP/MusicKitResourceChecks"
+          "$RUNNER_TEMP/MusicKitResourceChecks"
       - name: Prepare iOS DSP compiler
         run: rustup target add aarch64-apple-ios
       - name: Build and audit unsigned IPA

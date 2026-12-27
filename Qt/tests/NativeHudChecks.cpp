@@ -4253,6 +4253,35 @@ bool checkArchiveThemeSwitch(Glyphs &glyphs) {
             }
         }
     }
+    auto editable = source;
+    editable["swipeScope"] = "playlist:";
+    editable["canRemoveArchiveTrack"] = true;
+    const auto rowAction = QStringLiteral("mobile:archive:4");
+    const auto original = hudHitRect(getHit(hits, rowAction));
+    layout.arrange(commands, hits, editable, "archive", glyphs);
+    const auto rowToken = getHit(hits, rowAction)["swipeToken"].toString();
+    editable["swipeToken"] = rowToken;
+    editable["swipeDistance"] = 110.;
+    layout.arrange(commands, hits, editable, "archive", glyphs);
+    const auto moved = hudHitRect(getHit(hits, rowAction));
+    const auto next = hudHitRect(getHit(hits, "mobile:swipe-next:" + rowToken));
+    const auto remove = hudHitRect(getHit(hits, "mobile:swipe-remove:" + rowToken));
+    if (rowToken.isEmpty() || next.isEmpty() || remove.isEmpty() ||
+        std::abs(moved.right() - next.left()) > .01 || std::abs(next.right() - remove.left()) > .01 ||
+        moved.united(next).united(remove) != original) {
+        qCritical() << "Archive swipe actions do not fit the original row";
+        return false;
+    }
+    if (!folder.isEmpty()) {
+        QImage image(780, 1080, QImage::Format_ARGB32_Premultiplied);
+        image.fill(QColor("#0b1627"));
+        QPainter painter(&image);
+        glyphs.commands(painter, commands, [](QString) { return QImage(); });
+        painter.end();
+        if (!image.save(folder + "/archive-swipe.png")) {
+            return false;
+        }
+    }
     QVector<HudGlassSurface> surfaces;
     layout.arrange(commands, hits, source, "archive", glyphs, &surfaces);
     const auto tools = hudHitRect(getHit(hits, "mobile:playlist-search"))
@@ -13669,6 +13698,296 @@ static bool checkPortraitCoverViewer(const QString &root, Glyphs &glyphs, const 
     return true;
 }
 
+static bool checkFavoriteSwipe(const QString &root, Glyphs &glyphs, const QJsonObject &content,
+                               const QString &provider, const QString &marker) {
+    Host host(root, true);
+    const QJsonObject capabilities{{"mutations", QJsonObject{{"likeSong", true}}}};
+    SearchProviderFixture fixture(root, {{"id", provider}, {"display", QJsonObject{}},
+                                         {"capabilities", capabilities}});
+    MusicLibrary music(&host, content);
+    music.provider = music.api.provider = provider;
+    music.uid = "me";
+    auto playlist = MusicData::item("playlist", "favorites", "Favorite songs", {}, provider);
+    playlist[marker] = true;
+    playlist["creatorID"] = provider == "apple" ? QString{} : music.uid;
+    const auto first = MusicData::item("song", "101", "First", {}, provider);
+    const auto second = MusicData::item("song", "102", "Second", {}, provider);
+    music.lists[2] = {playlist};
+    music.directory = std::make_shared<MusicDirectory>();
+    music.directory->item = playlist;
+    music.directory->songs = {first, second};
+    music.directory->ids = {"101", "102"};
+    music.directory->cursor = 2;
+    QJsonArray writes;
+    bool reject = true;
+    host.fixture = [&](QString route, QJsonObject params) {
+        if (route.endsWith("/mutate")) {
+            writes.append(params["args"]);
+        }
+        const QJsonObject result{{"state", "not-subscribed"}};
+        return QJsonObject{{"body", QJsonObject{{"code", reject ? 503 : 200}, {"value", result}}}};
+    };
+    NativeHud hud(&host, &glyphs, &music, {});
+    const QJsonObject frame{{"mode", "archive"}, {"glassCase", true}};
+    hud.draw(frame, 500., 1.);
+    const auto hit = getHit(hud.hits, "mobile:archive:1");
+    const auto token = hit["swipeToken"].toString();
+    hud.setArchiveSwipe(token, hit["swipeWidth"].toDouble());
+    hud.draw(frame, 500., 2.);
+    const auto remove = "mobile:swipe-remove:" + token;
+    if (!hasAction(hud.hits, remove)) {
+        qCritical() << "Missing favorite removal" << provider << marker << hit["swipeWidth"];
+        return false;
+    }
+    bool immediate = true;
+    bool busy = true;
+    const auto submit = [&] {
+        hud.action(remove);
+        immediate &= music.writeLoading && music.directory->songs == QJsonArray{first} &&
+                     music.directory->ids == QJsonArray{"101"} && music.directory->cursor == 1;
+        hud.draw(frame, 500., 2.1);
+        const auto other = getHit(hud.hits, "open")["swipeToken"].toString();
+        hud.setArchiveSwipe(other, 110.);
+        hud.draw(frame, 500., 2.2);
+        busy &= hasAction(hud.hits, "mobile:swipe-next:" + other) &&
+                hasAction(hud.hits, "mobile:swipe-busy:" + other) &&
+                !hasAction(hud.hits, "mobile:swipe-remove:" + other);
+        QString feedback;
+        const auto connection = QObject::connect(&hud, &NativeHud::queueFeedbackShown, &hud,
+                                                  [&](const QString &text) { feedback = text; });
+        hud.action("mobile:swipe-busy:" + other);
+        QObject::disconnect(connection);
+        busy &= feedback.contains(QStringLiteral("正在同步"));
+        QElapsedTimer timer;
+        timer.start();
+        while (music.writeLoading && timer.elapsed() < 2000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        }
+    };
+    submit();
+    if (music.writeLoading || writes.size() != 1 || music.directory->songs != QJsonArray{first, second} ||
+        music.directory->ids != QJsonArray{"101", "102"}) {
+        qCritical() << "Rejected favorite removal changed the list" << provider;
+        return false;
+    }
+    reject = false;
+    writes = {};
+    hud.setArchiveSwipe(token, hit["swipeWidth"].toDouble());
+    submit();
+    const auto args = writes.at(0).toArray();
+    const auto request = args.at(1).toObject();
+    if (writes.size() != 1 || args.at(0) != "/like" || request["like"] != false || request["id"] != "102" ||
+        music.directory->ids != QJsonArray{"101"} || music.directory->songs != QJsonArray{first}) {
+        qCritical() << "Incorrect favorite removal" << provider << writes << music.directory->ids;
+        return false;
+    }
+    if (!busy) {
+        qCritical() << "Second removal was not visibly disabled" << provider;
+        return false;
+    }
+    if (!immediate) {
+        qCritical() << "Swipe removal waited for server" << provider;
+        return false;
+    }
+    // Apple 资料库歌曲和普通收藏歌单不能显示删除。
+    music.directory->item = MusicData::item("playlist", "archive:source:1", "Library", {}, provider);
+    music.directory->item["virtual"] = true;
+    hud.draw(frame, 500., 3.);
+    const double width = getHit(hud.hits, "open")["swipeWidth"].toDouble();
+    if (width != (provider == "apple" ? 60. : 110.)) {
+        qCritical() << "Incorrect generated library actions" << provider << width;
+        return false;
+    }
+    music.directory->item = MusicData::item("playlist", "other", "Other", {}, provider);
+    music.directory->item["creatorID"] = "someone-else";
+    hud.draw(frame, 500., 4.);
+    return getHit(hud.hits, "open")["swipeWidth"].toDouble() == 60.;
+}
+
+static bool checkApplePlaylistSwipe(const QString &root, Glyphs &glyphs, const QJsonObject &content,
+                                    bool recorded) {
+    Host host(root, true);
+    const QJsonObject update{{"updatePlaylistTracks", true}};
+    SearchProviderFixture fixture(root, {{"id", "apple"}, {"display", QJsonObject{}},
+        {"capabilities", QJsonObject{{"playlistManagement", update}, {"mutations", update}}}});
+    MusicLibrary music(&host, content);
+    const auto wait = [](const auto &ready) {
+        QElapsedTimer timer;
+        timer.start();
+        while (!ready() && timer.elapsed() < 4500) QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        return ready();
+    };
+    if (!wait([&] { return !music.sourceLoading(); })) return false;
+    music.provider = music.api.provider = music.uid = "apple";
+    music.hasMore.fill(false);
+    music.frame = {{"mode", "archive"}, {"glassCase", true}};
+    auto playlist = MusicData::item("playlist", "library-p.mine", "Mine", {}, "apple");
+    // 与 Resources.item 对 canEdit=true、无本机创建记录的资料库歌单映射一致。
+    playlist["owned"] = recorded;
+    playlist["creatorID"] = recorded ? "apple" : "";
+    playlist["canAddTracks"] = true;
+    music.lists[2] = {playlist};
+    auto detail = playlist;
+    if (recorded) {
+        detail.remove("owned");
+        detail.remove("creatorID");
+    } else if (music.canEditPlaylist(playlist)) {
+        qCritical() << "Track removal must not grant rename permission";
+        return false;
+    }
+    const auto first = MusicData::item("song", "101", "First", {}, "apple");
+    auto second = MusicData::item("song", "102", "Second", {}, "apple");
+    second["libraryId"] = "i.second";
+    const auto third = MusicData::item("song", "103", "Server", {}, "apple");
+    QJsonArray write;
+    bool reject = false;
+    int readbacks = 0;
+    int writes = 0;
+    host.fixture = [&](QString route, QJsonObject params) -> QJsonObject {
+        const auto args = params["args"].toArray();
+        if (route.endsWith("/mutate")) {
+            ++writes;
+            write = args;
+            if (reject) return {{"body", QJsonObject{{"code", 403}, {"message", "Denied"}}}};
+            return {{"body", QJsonObject{{"code", 200}, {"value", QJsonObject{}}}}};
+        }
+        if (route.endsWith("/detail") && args.at(0).toObject()["id"] == playlist["id"]) {
+            // 第一次刷新返回写入前的旧快照，第二次才反映 MusicKit 的修改。
+            const auto other = write.isEmpty() || ++readbacks == 1 ? second : third;
+            const QJsonArray result{detail, QJsonArray{first, other}, QJsonArray{"101", other["id"]}};
+            return {{"body", QJsonObject{{"code", 200}, {"value", result}}}};
+        }
+        return {{"body", QJsonObject{{"code", 404}}}};
+    };
+    const auto clearFixture = qScopeGuard([&] { host.fixture = {}; });
+    music.refreshArchive();
+    if (!music.openArchiveCollection(playlist, false) || !wait([&] { return music.current["id"] == "101"; })) {
+        qCritical() << "Unable to open created playlist" << music.status;
+        return false;
+    }
+    NativeHud hud(&host, &glyphs, &music, {});
+    hud.draw(music.frame, 500., 1.);
+    music.directory->item["canAddTracks"] = false;
+    hud.draw(music.frame, 500., 1.1);
+    if (getHit(hud.hits, "mobile:archive:1")["swipeWidth"].toDouble() != 60.) {
+        qCritical() << "Read-only Apple playlist exposed removal";
+        return false;
+    }
+    music.directory->item = detail;
+    hud.draw(music.frame, 500., 1.2);
+    const auto hit = getHit(hud.hits, "mobile:archive:1");
+    const auto token = hit["swipeToken"].toString();
+    hud.setArchiveSwipe(token, hit["swipeWidth"].toDouble());
+    hud.draw(music.frame, 500., 2.);
+    const auto remove = "mobile:swipe-remove:" + token;
+    if (!hasAction(hud.hits, remove)) {
+        qCritical() << "Missing Apple playlist removal" << recorded << hit["swipeWidth"];
+        return false;
+    }
+    music.directory->ids.append("104");
+    music.loadDirectoryPage();
+    if (!music.directoryLoading) return false;
+    bool reappeared = false;
+    const auto observer = QObject::connect(&music, &MusicLibrary::invalidated, &hud, [&] {
+        if (readbacks > 0 && music.directory->ids.contains("102")) reappeared = true;
+    });
+    hud.action(remove);
+    // 同步完成前，预取不能按临时顺序重新发出分页请求。
+    music.loadDirectoryPage();
+    if (!music.writeLoading || music.directoryLoading || music.directory->ids != QJsonArray{"101", "104"} ||
+        !wait([&] { return music.directory->ids == QJsonArray{"101", "103"}; }) ||
+        reappeared || writes != 1 || readbacks < 2 ||
+        write.at(0) != "/playlist/tracks" || write.at(1).toObject() !=
+            QJsonObject{{"pid", playlist["id"]}, {"tracks", "102"}, {"libraryId", "i.second"}, {"op", "del"}}) {
+        qCritical() << "Playlist removal did not reconcile with server" << write << music.directory->ids;
+        return false;
+    }
+    QObject::disconnect(observer);
+    // MusicKit 可能拒绝由其他应用创建的可追加歌单，必须提示并恢复原行。
+    reject = true;
+    QString feedback;
+    const auto connection = QObject::connect(&hud, &NativeHud::queueFeedbackShown, &hud,
+                                              [&](const QString &text) { feedback = text; });
+    music.removeArchiveTrack(third);
+    const bool restored = music.writeLoading && music.directory->songs == QJsonArray{first} &&
+                          wait([&] { return !music.writeLoading; }) && !feedback.isEmpty() &&
+                          music.directory->songs == QJsonArray{first, third};
+    hud.draw(music.frame, 500., 3.);
+    if (!restored || !QJsonDocument(hud.commands).toJson().contains(feedback.toUtf8())) {
+        qCritical() << "Rejected Apple removal did not restore the track and notify the user";
+        return false;
+    }
+    if (!recorded) {
+        // 一直读到旧结果时，不允许永久隐藏、静默恢复或重新写入。
+        reject = false;
+        feedback.clear();
+        const int previousWrites = writes;
+        music.removeArchiveTrack(third);
+        if (!wait([&] { return !feedback.isEmpty() && music.directory->ids.contains("103"); }) ||
+            !feedback.contains(QStringLiteral("云端")) || writes != previousWrites + 1) {
+            qCritical() << "Unconfirmed Apple edit was not reconciled" << feedback << writes;
+            return false;
+        }
+        hud.draw(music.frame, 500., 4.);
+        if (!QJsonDocument(hud.commands).toJson().contains(feedback.toUtf8())) {
+            qCritical() << "Missing compact archive feedback" << feedback;
+            return false;
+        }
+    }
+    QObject::disconnect(connection);
+    music.directory->songs = {first, second, first};
+    music.directory->ids = {"101", "102", "101"};
+    music.removeArchiveTrack(first);
+    if (music.writeLoading || music.directory->songs != QJsonArray{first, second, first} ||
+        music.directory->ids != QJsonArray{"101", "102", "101"}) {
+        qCritical() << "Ambiguous duplicate was removed";
+        return false;
+    }
+    return true;
+}
+
+static bool checkLikedReadDuringRemoval(const QString &root, const QJsonObject &content) {
+    Host host(root, true);
+    const QString provider = "liked-read-fixture";
+    const QJsonObject capabilities{{"mutations", QJsonObject{{"likeSong", true}}}};
+    SearchProviderFixture fixture(root, {{"id", provider}, {"display", QJsonObject{}},
+                                         {"capabilities", capabilities}});
+    MusicLibrary music(&host, content);
+    music.provider = music.api.provider = provider;
+    music.uid = "me";
+    music.selectedLane = 1;
+    const auto a = MusicData::item("song", "101", "A", {}, provider);
+    const auto b = MusicData::item("song", "102", "B", {}, provider);
+    music.lists[1] = {a, b};
+    music.hasMore[1] = true;
+    int reads = 0;
+    host.fixture = [&](QString route, QJsonObject) -> QJsonObject {
+        QJsonObject result{{"state", "not-subscribed"}};
+        if (route.endsWith("/likedSongs")) {
+            result["items"] = ++reads == 1 ? QJsonArray{a, b} : QJsonArray{a};
+            result["rawCount"] = result["items"].toArray().size();
+        }
+        return {{"body", QJsonObject{{"code", 200}, {"value", result}}}};
+    };
+    const auto clearFixture = qScopeGuard([&] { host.fixture = {}; });
+    music.loadMoreSource(1);
+    music.removeArchiveTrack(b);
+    bool stayedRemoved = music.writeLoading && music.lists[1] == QJsonArray{a};
+    const auto connection = QObject::connect(&music, &MusicLibrary::invalidated, &host, [&] {
+        stayedRemoved &= music.lists[1] == QJsonArray{a};
+    });
+    QElapsedTimer timer;
+    timer.start();
+    while ((music.writeLoading || music.personalLoading) && timer.elapsed() < 2500)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    QObject::disconnect(connection);
+    if (music.writeLoading || music.personalLoading || !stayedRemoved || reads != 2 || music.lists[1] != QJsonArray{a}) {
+        qCritical() << "Stale liked page during removal" << stayedRemoved << reads << music.lists[1].size();
+        return false;
+    }
+    return true;
+}
+
 static bool checkPersonalLikedCollection(const QString &root, Glyphs &glyphs, const QJsonObject &content) {
     const auto check = [&](const QString &provider, const QString &nativeMarker) {
         Host host(root, true);
@@ -13735,7 +14054,13 @@ static bool checkPersonalLikedCollection(const QString &root, Glyphs &glyphs, co
         }
         return true;
     };
-    return check("netease", "special") && check("kugou", "isFavorite") &&
+    bool ok = checkFavoriteSwipe(root, glyphs, content, "netease", "special");
+    ok &= checkFavoriteSwipe(root, glyphs, content, "kugou", "isFavorite");
+    ok &= checkFavoriteSwipe(root, glyphs, content, "apple", "appleFavorites");
+    ok &= checkApplePlaylistSwipe(root, glyphs, content, true);
+    ok &= checkApplePlaylistSwipe(root, glyphs, content, false);
+    ok &= checkLikedReadDuringRemoval(root, content);
+    return ok && check("netease", "special") && check("kugou", "isFavorite") &&
            check("netease", {}) && check("siren", {});
 }
 
@@ -13825,7 +14150,76 @@ static bool checkLibraryCovers(const QString &root, Glyphs &glyphs, const QJsonO
         return false;
     }
     const auto playlist = music.lists[2].first().toObject();
-    music.playlistTrack(playlistId, track, true, {});
+    // 在临时歌单中滑动未选中的第二行，排序变化后旧按钮不能删除新位置的歌曲。
+    music.directory = std::make_shared<MusicDirectory>();
+    music.directory->item = playlist;
+    music.directory->songs = {uncovered, track};
+    music.directory->ids = {"2", "1"};
+    NativeHud swipeHud(&host, &glyphs, &music, {});
+    const QJsonObject frame{{"mode", "archive"}};
+    auto readOnly = playlist;
+    readOnly["creatorID"] = "other";
+    for (const auto &collection : {album, readOnly}) {
+        music.directory->item = collection;
+        swipeHud.draw(frame, 500., .5);
+        const auto hit = getHit(swipeHud.hits, "open");
+        const auto key = hit["swipeToken"].toString();
+        const double width = hit["swipeWidth"].toDouble();
+        if (key.isEmpty() || width != 60.) {
+            qCritical() << "Missing swipe on read-only archive" << collection["kind"];
+            return false;
+        }
+        swipeHud.setArchiveSwipe(key, width);
+        swipeHud.draw(frame, 500., .75);
+        const auto next = "mobile:swipe-next:" + key;
+        const auto remove = "mobile:swipe-remove:" + key;
+        if (!hasAction(swipeHud.hits, next) || hasAction(swipeHud.hits, remove)) {
+            qCritical() << "Read-only archive must only offer play next";
+            return false;
+        }
+        swipeHud.action(remove);
+        if (music.directory->songs.size() != 2) {
+            qCritical() << "Read-only archive accepted a stale delete";
+            return false;
+        }
+        swipeHud.setArchiveSwipe(key, width);
+        swipeHud.action(next);
+        if (music.player.queue.at(0)["id"] != "2") {
+            qCritical() << "Read-only archive did not queue selected song";
+            return false;
+        }
+    }
+    music.directory->item = playlist;
+    swipeHud.draw(frame, 500., 1.);
+    const auto token = getHit(swipeHud.hits, "mobile:archive:1")["swipeToken"].toString();
+    swipeHud.setArchiveSwipe(token, 110.);
+    swipeHud.draw(frame, 500., 2.);
+    const auto next = "mobile:swipe-next:" + token;
+    const auto remove = "mobile:swipe-remove:" + token;
+    if (token.isEmpty() || !hasAction(swipeHud.hits, next) || !hasAction(swipeHud.hits, remove)) {
+        qCritical() << "Editable playlist did not expose both swipe actions";
+        return false;
+    }
+    swipeHud.action(next);
+    if (music.player.queue.at(0)["id"] != "1" || music.directory->index != 0) {
+        qCritical() << "Swipe queued the wrong song or changed selection";
+        return false;
+    }
+    swipeHud.setArchiveSwipe(token, 110.);
+    music.directory->sortDescending = true;
+    swipeHud.action(remove);
+    if (music.directory->songs.size() != 2) {
+        qCritical() << "Stale swipe removed a song after sorting";
+        return false;
+    }
+    music.directory->sortDescending = false;
+    swipeHud.setArchiveSwipe(token, 110.);
+    swipeHud.action(remove);
+    if (music.directory->songs.size() != 1 || music.directory->songs.first().toObject()["id"] != "2") {
+        qCritical() << "Swipe did not remove the intended track";
+        return false;
+    }
+    music.directory.reset();
     if (!playlistCover().isEmpty()) {
         return false;
     }

@@ -1466,6 +1466,10 @@ if(WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         endif()
     endif()
     if(RHINE_QMLTESTRUNNER)
+        add_test(NAME qt_archive_swipe_regression COMMAND "${RHINE_QMLTESTRUNNER}"
+                 -input "${CMAKE_CURRENT_SOURCE_DIR}/Qt/tests/qml/tst_ArchiveSwipe.qml")
+        set_tests_properties(qt_archive_swipe_regression PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 60)
         add_test(NAME qt_onboarding_regression COMMAND "${RHINE_QMLTESTRUNNER}"
                  -input "${CMAKE_CURRENT_SOURCE_DIR}/Qt/tests/qml/tst_Onboarding.qml")
         set_tests_properties(qt_onboarding_regression PROPERTIES
@@ -1484,6 +1488,8 @@ if(WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
             set_tests_properties(qt_tuning_input_regression PROPERTIES
                 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
         endif()
+    elseif(DEFINED ENV{CI})
+        message(FATAL_ERROR "The archive swipe test requires qmltestrunner in this Qt kit")
     else()
         message(WARNING "qmltestrunner not found under ${Qt6_DIR}/../../../bin; QML regressions skipped")
     endif()

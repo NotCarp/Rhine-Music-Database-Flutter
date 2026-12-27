@@ -261,6 +261,7 @@ void MusicLibrary::restoreAccount(Completion done, bool bypassCache) {
                 status = QStringLiteral("账号验证暂不可用，已保留本机登录记录");
             }
             m_accountError = result.ok() ? QString() : status;
+            resumeLikedRefresh();
             const auto pending = m_pendingLane;
             m_pendingLane = -1;
             if (result.ok() && pending > 0) {

@@ -2128,6 +2128,11 @@ void Engine::wakeCompactScroll() {
     }
 }
 
+void Engine::setArchiveSwipe(QString token, double distance) {
+    app->hud.setArchiveSwipe(token, distance);
+    wakeCompactScroll();
+}
+
 void Engine::dragCompactScroll(double stageDistance, QString discoverRail) {
     app->hud.dragCompactScroll(stageDistance, discoverRail);
     wakeCompactScroll();

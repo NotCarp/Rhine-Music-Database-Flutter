@@ -2,6 +2,17 @@ import Foundation
 import MusicKit
 
 enum LibraryWrites {
+    private static func fields(_ params: PlayParameters?) -> Object {
+        guard let params, let data = try? JSONEncoder().encode(params),
+              let values = try? JSONSerialization.jsonObject(with: data) as? Object else { return [:] }
+        return values
+    }
+
+    static func recordCreation(_ playlist: Playlist) {
+        Resources.recordCreation(playlist.id.rawValue)
+        Resources.recordCreation(fields(playlist.playParameters).text("id"))
+    }
+
     static func song(_ id: String) async throws -> Song {
         if id.hasPrefix("library-") {
             return try await LocalLibrary.song(id)
@@ -21,19 +32,19 @@ enum LibraryWrites {
         return try await request.response().items.first
     }
 
-    private static func playlist(_ id: String, appendOnly: Bool = false) async throws -> Playlist {
+    private static func playlist(_ id: String, forRename: Bool = false, removing: Bool = false) async throws -> Playlist {
         guard id.hasPrefix("library-") else { throw MusicFailure.invalid }
         let path = try Resources.location("playlist", id, catalog: "")
         let row = try await Catalog.fetch(path)
-        guard row.rows.first?.object("attributes")["canEdit"] as? Bool == true,
-            let playlist = try JSONDecoder().decode(
+        guard let resource = row.rows.first,
+              Resources.allowsPlaylistWrite(resource, id: id, forRename: forRename)
+        else { throw MusicFailure.message("此歌单不可编辑。") }
+        if removing, let native = try await nativePlaylist(id) { return native }
+        guard let playlist = try JSONDecoder().decode(
                 MusicItemCollection<Playlist>.self,
                 from: JSONSerialization.data(withJSONObject: row)
             ).first
         else { throw MusicFailure.message("此歌单不可编辑。") }
-        guard appendOnly || Resources.createdHere(playlist.id.rawValue) else {
-            throw MusicFailure.message("只能修改此应用创建的歌单。")
-        }
         return playlist
     }
 
@@ -44,7 +55,7 @@ enum LibraryWrites {
         switch route {
         case "/playlist/create":
             let result = try await library.createPlaylist(name: values.text("name"))
-            Resources.recordCreation(result.id.rawValue)
+            recordCreation(result)
             let item: Object = [
                 "type": "library-playlists", "id": result.id.rawValue,
                 "attributes": ["name": result.name, "canEdit": true] as Object,
@@ -52,13 +63,13 @@ enum LibraryWrites {
             guard let created = Resources.item(item) else { throw MusicFailure.invalid }
             return ["item": created]
         case "/playlist/name/update":
-            let list = try await playlist(id)
+            let list = try await playlist(id, forRename: true)
             try Task.checkCancellation()
             try await library.edit(list, name: values.text("name"))
             return [:]
         case "/playlist/tracks":
             let pid = values.text("pid")
-            let list = try await playlist(pid, appendOnly: values.text("op") == "add")
+            let list = try await playlist(pid, removing: values.text("op") == "del")
             let trackID = values.text("tracks")
             try Task.checkCancellation()
             if values.text("op") == "add" {
@@ -102,10 +113,9 @@ enum LibraryWrites {
                     }
                 }
             } else if values.text("op") == "del" {
-                let track = try await song(trackID)
                 // edit(items:) replaces the entire list. Never drop a truncated page,
                 // an unavailable item, a video or another copy of the same recording.
-                let loaded = try await list.with([.entries])
+                let loaded = try await list.with([.entries], preferredSource: .library)
                 guard var batch = loaded.entries else { throw MusicFailure.invalid }
                 var entries = Array(batch)
                 while batch.hasNextBatch {
@@ -113,11 +123,25 @@ enum LibraryWrites {
                     entries += next
                     batch = next
                 }
-                let index = try Resources.removalIndex(entries.map { $0.item?.id.rawValue },
-                                                        song: track.id.rawValue)
+                let path = try Resources.location("playlist", pid, catalog: "")
+                let remote = try await Catalog.all(path + "/tracks", ["include": "catalog"])
+                let ids = entries.map { entry -> Set<String> in
+                    guard let item = entry.item else { return [] }
+                    return Resources.trackIDs(item.id.rawValue, params: fields(item.playParameters))
+                }
+                let index = try Resources.removalIndex(entries: ids, song: trackID,
+                    libraryId: values.text("libraryId"), serverTracks: remote)
                 entries.remove(at: index)
                 try Task.checkCancellation()
-                try await library.edit(list, items: entries)
+                do {
+                    let edited = try await library.edit(list, items: entries)
+                    recordCreation(edited)
+                    Resources.recordCreation(pid)
+                } catch MusicLibrary.Error.permissionDenied {
+                    throw MusicFailure.message("Apple Music 未授权编辑此歌单")
+                } catch MusicLibrary.Error.editPlaylistFailed {
+                    throw MusicFailure.message("系统拒绝编辑，请确认歌单由本应用创建")
+                }
             } else {
                 throw MusicFailure.invalid
             }
