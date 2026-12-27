@@ -25,7 +25,7 @@
 // 直接复用 A1 冻结原子 package:rhine_music_database/hud/widgets/settings_row.dart，不复制其常量。
 
 import 'dart:math' as math;
-import 'dart:ui' show Offset, Rect, Size;
+import 'dart:ui' show Rect;
 
 import 'package:flutter/foundation.dart' show TargetPlatform;
 
@@ -112,43 +112,51 @@ class PlatformCapabilities {
 
   /// 平台识别入口（Qt `PlatformFeatures` 的 Dart 对应）。
   ///
+  /// 标准 Flutter SDK 的 `TargetPlatform` 没有 OHOS 枚举值；按平台名识别，
+  /// 这样同一份 Dart 源码可在 Android/Linux 与 OHOS SDK 上编译。
+  static bool isOhosTarget(TargetPlatform platform) => platform.name == 'ohos';
+
+  /// 平台识别入口（Qt `PlatformFeatures` 的 Dart 对应）。
+  ///
   /// 按 `TargetPlatform` 一次判完：移动端四项全关，桌面端三项全开，Linux 另关桌面歌词；
   /// 未知平台按移动端保守处理。调用点不要再各自写死。
   factory PlatformCapabilities.forTarget(TargetPlatform platform) {
-    switch (platform) {
-      case TargetPlatform.android:
-      case TargetPlatform.ohos:
-        return const PlatformCapabilities.android();
-      case TargetPlatform.iOS:
-        return const PlatformCapabilities.iOS();
-      case TargetPlatform.windows:
-        return const PlatformCapabilities.windows();
-      case TargetPlatform.macOS:
-        return const PlatformCapabilities.macOS();
-      case TargetPlatform.linux:
-        return const PlatformCapabilities.linux();
-      case TargetPlatform.fuchsia:
-        return const PlatformCapabilities.android();
+    if (isOhosTarget(platform)) {
+      return const PlatformCapabilities.android();
     }
+    if (platform == TargetPlatform.iOS) {
+      return const PlatformCapabilities.iOS();
+    }
+    if (platform == TargetPlatform.windows) {
+      return const PlatformCapabilities.windows();
+    }
+    if (platform == TargetPlatform.macOS) {
+      return const PlatformCapabilities.macOS();
+    }
+    if (platform == TargetPlatform.linux) {
+      return const PlatformCapabilities.linux();
+    }
+    return const PlatformCapabilities.android();
   }
 
   /// 同 [PlatformCapabilities.forTarget] 的操作系统投影（设置面板按 OS 文案/默认值分叉）。
   static SettingsOperatingSystem operatingSystemFor(TargetPlatform platform) {
-    switch (platform) {
-      case TargetPlatform.android:
-      case TargetPlatform.fuchsia:
-        return SettingsOperatingSystem.android;
-      case TargetPlatform.ohos:
-        return SettingsOperatingSystem.ohos;
-      case TargetPlatform.iOS:
-        return SettingsOperatingSystem.iOS;
-      case TargetPlatform.windows:
-        return SettingsOperatingSystem.windows;
-      case TargetPlatform.macOS:
-        return SettingsOperatingSystem.macOS;
-      case TargetPlatform.linux:
-        return SettingsOperatingSystem.linux;
+    if (isOhosTarget(platform)) {
+      return SettingsOperatingSystem.ohos;
     }
+    if (platform == TargetPlatform.iOS) {
+      return SettingsOperatingSystem.iOS;
+    }
+    if (platform == TargetPlatform.windows) {
+      return SettingsOperatingSystem.windows;
+    }
+    if (platform == TargetPlatform.macOS) {
+      return SettingsOperatingSystem.macOS;
+    }
+    if (platform == TargetPlatform.linux) {
+      return SettingsOperatingSystem.linux;
+    }
+    return SettingsOperatingSystem.android;
   }
 
   PlatformCapabilities copyWith({
