@@ -268,13 +268,12 @@ void main() {
       expect(androidWindow, contains('RHINE_RENDER_PORTRAIT'));
       expect(androidWindow, contains('double(width) / height < 1.05'));
       final String engine = _source('Qt/src/Engine.cpp');
-      expect(engine, contains('scene.resize(width / (height / 1080), 1080)'));
-      expect(engine, contains('app->step(time, m_width / (m_height / 1080)'));
+      expect(engine, contains('app->stepFast(seconds, m_width / (m_height / 1080)'));
       expect(engine, isNot(contains('hudDisplayScale')));
       final String hud = _source('Qt/src/Hud.cpp');
       expect(hud, contains('painter->scale(height() / 1080, height() / 1080)'));
       final String layout = _source('Qt/src/ResponsiveHudLayout.cpp');
-      expect(layout, contains('m_unit = stageWidth / 393'));
+      expect(layout, contains('m_unit = (stageWidth - reserved) / 393'));
       expect(layout, isNot(contains('m_originX')));
     });
 
@@ -302,19 +301,21 @@ void main() {
     test('Full and Lite scan the same Android plugin root and state file', () {
       final String hostPlugins = _source('Qt/src/HostPlugins.cpp');
       final String host = _source('Qt/src/Host.cpp');
+      final String pluginService = _source('Qt/src/PluginService.cpp');
       final String pluginBridge =
           _source(
             'android/app/src/main/kotlin/rhine/music/database/porting/PluginBridge.kt',
           );
-      expect(hostPlugins, contains('getExternalFilesDir'));
-      expect(hostPlugins, contains('parentPath + "/file/plugin"'));
-      expect(hostPlugins, contains('pluginRoot() + "/plugins-state.json"'));
-      expect(hostPlugins, contains('QDir(pluginRoot() + "/" + id).exists()'));
+      expect(pluginService, contains('getExternalFilesDir'));
+      expect(pluginService, contains('parentPath + "/file/plugin"'));
+      expect(pluginService, contains('pluginRoot() + "/plugins-state.json"'));
+      expect(pluginService, contains('pluginRoot() + "/" + id'));
+      expect(hostPlugins, contains('QDir(catalog.pluginRoot() + "/" + id).exists()'));
       expect(
         hostPlugins,
         isNot(contains('AppStorage::dataDirectory() + "/plugins/" + id')),
       );
-      expect(host, contains('pluginRoot() + "/" + provider'));
+      expect(pluginService, contains('catalog.pluginRoot() + "/" + provider'));
       expect(
         host,
         isNot(contains('AppStorage::dataDirectory() + "/plugins/" + provider')),
@@ -449,11 +450,9 @@ void main() {
 
     test('Android FullMode skips desktop-only Qt regressions', () {
       final String cmake = _source('CMakeLists.txt');
-      expect(cmake, contains('if(IOS OR ANDROID)'));
-      expect(
-        cmake,
-        contains('也不构建桌面回归'),
-      );
+      expect(cmake, contains('if(IOS OR ANDROID OR OHOS)'));
+      expect(cmake, contains('RHINE_MOBILE_PLATFORM'));
+      expect(cmake, contains('if(RHINE_MOBILE_PLATFORM)\n    return()'));
       final String buildScript = _source('scripts/build-flutter-android.cjs');
       expect(
         buildScript,
@@ -653,7 +652,7 @@ void main() {
       expect(hud, contains('advanceSettingsFlick(time)'));
       final String settings = _source('Qt/src/NativeHudSettings.cpp');
       expect(settings, contains('!categorizedSettingsOpen()'));
-      expect(settings, contains('compactSettingsOpen() ? m_settingsStageWidth / 393. : 1.'));
+      expect(settings, contains('compactSettingsOpen() ? m_responsive.unit() : 1.'));
     });
 
     test('wide touch scrolling starts over rows without firing their click', () {
@@ -661,23 +660,12 @@ void main() {
       expect(touchInput, contains('id: wideScrollSurface'));
       expect(touchInput, contains('PointerHandler.CanTakeOverFromAnything'));
       expect(touchInput, contains('dragThreshold: 8'));
-      expect(touchInput, contains('centroid.scenePressPosition'));
+      expect(touchInput, contains('centroid.scenePosition'));
       final String overlay = _source('Qt/qml/Overlay.qml');
-      expect(
-        overlay,
-        contains(
-          'TouchInput {\n'
-          '        anchors.fill: parent\n'
-          '        stage: overlay\n'
-          '        backend: rhine\n'
-          '        // 页面按钮由后面的 controls hit 层绘制；仲裁层必须位于它们之上，\n'
-          '        // 才能在按住文字后越过阈值时接管为滚动，并在纯点击释放时分发原 action。\n'
-          '        z: 1',
-        ),
-      );
+      expect(overlay, contains('TouchInput {\n        enabled: !overlay.guideVisible\n        stage: overlay\n        backend: rhine'));
       expect(overlay, contains('property bool pressMoved: false'));
       expect(overlay, contains('Math.hypot(mouse.x - pressOrigin.x'));
-      expect(overlay, contains('if (!pressMoved && containsMouse) {\n                            rhine.action'));
+      expect(overlay, contains('if (!pressMoved && containsMouse && actionStillCurrent) {\n                            rhine.action'));
       expect(overlay, contains('function scrollableAction(action)'));
       expect(overlay, contains('mouse.device === PointerDevice.Mouse'));
       final String hud = _source('Qt/src/NativeHud.cpp');
@@ -691,7 +679,8 @@ void main() {
       expect(hud, contains("qEnvironmentVariable(\"RHINE_HUD_TEXT_CACHE\") != QLatin1String(\"0\")"));
       final String glyphs = _source('Qt/src/Glyphs.cpp');
       expect(glyphs, contains('#if defined(Q_OS_DARWIN) || defined(Q_OS_ANDROID)'));
-      expect(glyphs, contains('rasterized = cacheText && drawRasterCommand(c, a)'));
+      expect(glyphs, contains('rasterized = scrollText && drawScrollText(c, a)'));
+      expect(glyphs, contains('rasterized = drawRasterCommand(c, a)'));
       final String session = _source('Qt/src/MusicSession.cpp');
       expect(session, contains('QtConcurrent::run'));
       expect(session, contains('writeSessionBytes(directory, bytes)'));

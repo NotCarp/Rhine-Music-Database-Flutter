@@ -735,6 +735,20 @@ const QVector<SettingDescriptor> &descriptors() {
              .choices = {{"track", QStringLiteral("歌名 - 歌手 - 软件名")},
                          {"app", QStringLiteral("软件名称")}}});
 #endif
+        add({.id = "song-id",
+             .section = SectionId::Preferences,
+             .kind = SettingKind::Choice,
+             .binding = {.kind = BindingKind::Preference,
+                         .preferenceKey = "song-id",
+                         .actionPrefix = "setting:song-id:"},
+             .storage = StorageType::OnOff,
+             .order = 121,
+             .titleEn = "SONG ID",
+             .titleZh = "歌曲 ID",
+             .description = "控制专辑、歌曲及播放页中内部歌曲标识的显示。默认隐藏，可即时切换，无需重启。",
+             .showDescription = true,
+             .defaultValue = Off,
+             .choices = {{On, QStringLiteral("显示")}, {Off, QStringLiteral("隐藏")}}});
         if constexpr (PlatformFeatures::InterfaceSounds) {
             add({.id = "ui-sounds",
                  .section = SectionId::Preferences,
@@ -1059,6 +1073,20 @@ const QVector<SettingDescriptor> &descriptors() {
              .titleZh = "进入详情自动播放",
              .defaultValue = Off,
              .defaultTarget = detailAutoplayDefault,
+             .choices = onOffChoices()});
+        add({.id = "resume-playback",
+             .section = SectionId::Playback,
+             .kind = SettingKind::Choice,
+             .binding = {.kind = BindingKind::Preference,
+                         .preferenceKey = "resume-playback",
+                         .actionPrefix = "setting:resume-playback:"},
+             .storage = StorageType::OnOff,
+             .order = 135,
+             .titleEn = "RESUME PLAYBACK",
+             .titleZh = "记住播放进度与状态",
+             .description = "退出应用时记录当前播放位置与播放状态，下次启动自动恢复。",
+             .showDescription = true,
+             .defaultValue = Off,
              .choices = onOffChoices()});
         add({.id = "skip-detail-on-switch",
              .section = SectionId::Playback,

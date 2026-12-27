@@ -24,7 +24,6 @@
         "check:plugin-contracts": "node scripts/check-plugin-contracts.cjs",
         "check:provider-literals": "node scripts/check-provider-literals.cjs",
         "check:android-16kb": "python3 scripts/check-android-16kb.py",
-        "check:ffx-shaders": "node scripts/update-ffx-shader-manifest.cjs --check",
         "format": "node scripts/format.cjs",
         "format:check": "node scripts/format.cjs --check",
         "lint": "eslint .",

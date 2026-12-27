@@ -307,9 +307,7 @@ void NativeApplication::initialize() {
         QFile file(AppStorage::dataDirectory() + "/session.json");
         if (file.open(QIODevice::ReadOnly) && file.size() <= 64 * 1024 * 1024) {
             const auto raw = file.readAll();
-            if (restoreSessionState(QJsonDocument::fromJson(raw).object())) {
-                m_lastSavedSession = raw;
-            }
+            restoreSessionState(QJsonDocument::fromJson(raw).object());
         }
     }
     if (music.directory && !music.archiveViewing()) {

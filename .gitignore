@@ -62,8 +62,9 @@ Thumbs.db
 /.claude/
 /.workbuddy/
 
-# FSR 着色器预编译产物：只保留 .h 头文件（供无 dxc/glslang 的环境直接构建），
-# 依赖文件 .d 与临时编译脚本 .cmake 每次构建都会重写，不入库。
+# FidelityFX 着色器置换头由构建脚本按钉住的 SDK 源生成到构建树；
+# 源码树中的旧生成目录与编译中间文件不入库。
+/generated/ffx_shaders/
 /generated/**/*.d
 /generated/**/*.cmake
 # 本地临时补丁快照
