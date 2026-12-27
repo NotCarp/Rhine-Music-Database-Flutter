@@ -83,10 +83,10 @@ function main() {
         fs.mkdirSync(toolsRoot, { recursive: true });
     }
 
-    // The official archive also contains the emulator, previewer and IDE
-    // helpers. Keep the HarmonyOS SDK's hms toolchains/ets/native components:
-    // Hvigor's HosSdkInfo requires them for products with runtimeOS=HarmonyOS.
-    // Exclude only the unrelated emulator/previewer/IDE trees.
+    // The official archive also contains the emulator and IDE helpers.
+    // Keep all five SDK components (toolchains/ets/js/native/previewer) for
+    // both OpenHarmony and HMS: Hvigor's SDK integrity check requires them
+    // before assembleHap. Exclude only the unrelated emulator/IDE trees.
     const unpackDirectory = path.join(toolsRoot, '..', '.ohos-clt-unpack');
     fs.rmSync(unpackDirectory, { recursive: true, force: true });
     fs.mkdirSync(unpackDirectory, { recursive: true });
@@ -98,10 +98,6 @@ function main() {
             '-x',
             '*/emulator/*',
             'emulator/*',
-            '*/sdk/default/hms/previewer/*',
-            'sdk/default/hms/previewer/*',
-            '*/sdk/default/openharmony/previewer/*',
-            'sdk/default/openharmony/previewer/*',
             '*/sdk/default/openharmony/native/docs/*',
             'sdk/default/openharmony/native/docs/*',
             '*/sdk/default/openharmony/native/llvm/bin/clangd',

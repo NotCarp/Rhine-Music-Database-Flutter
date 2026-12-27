@@ -276,7 +276,7 @@ test('HarmonyOS CI workflow covers both modes, both architectures and unsigned a
         workflow,
         /name: Verify cached toolchain[\s\S]*node scripts\/install-ohos-ci-toolchain\.cjs/,
     );
-    assert.match(workflow, /26\.0\.1\.450-hms-r2/);
+    assert.match(workflow, /26\.0\.1\.450-hms-r3/);
     assert.match(workflow, /npm run test:ohos -- --online/);
     assert.match(workflow, /npm run build:node:ohos --/);
     assert.match(workflow, /npm run build:openssl:ohos --/);
@@ -316,8 +316,8 @@ test('HarmonyOS CI toolchain installer verifies cache and excludes the emulator'
     assert.match(installer, /\.rhine-toolchain-version/);
     assert.match(installer, /'\/\*\/emulator\/\*'|\*\/emulator\/\*/);
     assert.doesNotMatch(installer, /'\/\*\/sdk\/default\/hms\/\*'/);
-    assert.match(installer, /sdk\/default\/hms\/previewer\/\*/);
-    assert.match(installer, /sdk\/default\/openharmony\/previewer\/\*/);
+    assert.doesNotMatch(installer, /sdk\/default\/hms\/previewer\/\*/);
+    assert.doesNotMatch(installer, /sdk\/default\/openharmony\/previewer\/\*/);
     assert.match(installer, /command-line-tools/);
     assert.match(installer, /checksum mismatch/);
     assert.match(installer, /sdk', 'default', 'openharmony', 'toolchains', 'hdc'/);
@@ -343,6 +343,10 @@ test('HarmonyOS CI toolchain installer unpacks SDK, strips emulator and is idemp
     write('sdk/default/hms/toolchains/uni-package.json', '{"apiVersion":"26"}\n');
     write('sdk/default/hms/ets/uni-package.json', '{"apiVersion":"26"}\n');
     write('sdk/default/hms/native/uni-package.json', '{"apiVersion":"26"}\n');
+    write('sdk/default/hms/js/uni-package.json', '{"apiVersion":"26"}\n');
+    write('sdk/default/hms/previewer/uni-package.json', '{"apiVersion":"26"}\n');
+    write('sdk/default/openharmony/js/oh-uni-package.json', '{"apiVersion":"26"}\n');
+    write('sdk/default/openharmony/previewer/oh-uni-package.json', '{"apiVersion":"26"}\n');
     write('emulator/Emulator', 'excluded\n');
     write('bin/emulator-helper-does-not-exist', 'kept\n');
     fs.mkdirSync(staging, { recursive: true });
@@ -371,6 +375,9 @@ test('HarmonyOS CI toolchain installer unpacks SDK, strips emulator and is idemp
     assert.equal(fs.existsSync(path.join(toolsRoot, 'sdk', 'default', 'hms', 'ets')), true);
     assert.equal(fs.existsSync(path.join(toolsRoot, 'sdk', 'default', 'hms', 'native')), true);
     assert.equal(fs.existsSync(path.join(toolsRoot, 'sdk', 'default', 'hms', 'toolchains')), true);
+    assert.equal(fs.existsSync(path.join(toolsRoot, 'sdk', 'default', 'hms', 'js')), true);
+    assert.equal(fs.existsSync(path.join(toolsRoot, 'sdk', 'default', 'hms', 'previewer')), true);
+    assert.equal(fs.existsSync(path.join(toolsRoot, 'sdk', 'default', 'openharmony', 'previewer')), true);
     const hvigorPackage = JSON.parse(fs.readFileSync(path.join(toolsRoot, 'hvigor', 'package.json'), 'utf8'));
     assert.equal(hvigorPackage.type, 'commonjs');
     assert.equal(fs.existsSync(path.join(workspace, 'output', 'clt', '.ohos-clt-unpack')), false);
