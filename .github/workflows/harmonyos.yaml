@@ -59,6 +59,8 @@ jobs:
             third_party/ohos/flutter \
             third_party/ohos/flutter-packages \
             third_party/ohos/flutter-packages-ui
+          git -C third_party/ohos/flutter fetch --depth 1 origin \
+            refs/tags/3.50.0+ohos-0.0.1-pre:refs/tags/3.50.0+ohos-0.0.1-pre
           git -C third_party/ohos/flutter-packages-ui sparse-checkout set \
             packages/material_ui packages/cupertino_ui
 
@@ -300,6 +302,8 @@ jobs:
             third_party/ohos/flutter \
             third_party/ohos/flutter-packages \
             third_party/ohos/flutter-packages-ui
+          git -C third_party/ohos/flutter fetch --depth 1 origin \
+            refs/tags/3.50.0+ohos-0.0.1-pre:refs/tags/3.50.0+ohos-0.0.1-pre
           git -C third_party/ohos/flutter-packages-ui sparse-checkout set \
             packages/material_ui packages/cupertino_ui
 

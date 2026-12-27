@@ -286,6 +286,7 @@ test('HarmonyOS CI workflow covers both modes, both architectures and unsigned a
     assert.match(workflow, /perl/);
     assert.match(workflow, /RHINE_HOST_QT:\s*\$\{\{\s*env\.QT_ROOT_DIR\s*\}\}/);
     assert.match(workflow, /git submodule update --init --depth 1 \\\s+third_party\/Flick/);
+    assert.match(workflow, /refs\/tags\/3\.50\.0\+ohos-0\.0\.1-pre/);
     assert.match(workflow, /third_party\/ohos\/flutter/);
     assert.match(workflow, /third_party\/ohos\/flutter-packages-ui/);
     assert.match(workflow, /third_party\/qt\/qtbase/);
