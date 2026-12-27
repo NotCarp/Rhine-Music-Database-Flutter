@@ -131,9 +131,10 @@ function ohosEnvironment(options = {}) {
         PATH: pathEntries.filter(Boolean).join(':'),
     };
     if (!contractOnly) {
-        // The repository root is ESM ("type": "module"), while Hvigor's CLI
-        // is CommonJS. A CI toolchain installed below the workspace would
-        // otherwise inherit that module type; keep a package boundary there.
+        // The repository root is ESM ("type": "module"), while Hvigor, OHPM
+        // and the SDK's Node tools are CommonJS. A CI toolchain installed
+        // below the workspace would otherwise inherit that module type; keep
+        // one package boundary at the toolchain root.
         const relativeToolchain = harmonyRoot ? path.relative(root, harmonyRoot) : '';
         if (
             harmonyRoot &&
@@ -141,9 +142,8 @@ function ohosEnvironment(options = {}) {
             !relativeToolchain.startsWith('..') &&
             !path.isAbsolute(relativeToolchain)
         ) {
-            const hvigorPackageFile = path.join(harmonyRoot, 'hvigor', 'package.json');
-            fs.mkdirSync(path.dirname(hvigorPackageFile), { recursive: true });
-            fs.writeFileSync(hvigorPackageFile, '{\n    "private": true,\n    "type": "commonjs"\n}\n');
+            const packageFile = path.join(harmonyRoot, 'package.json');
+            fs.writeFileSync(packageFile, '{\n    "private": true,\n    "type": "commonjs"\n}\n');
         }
         env.HOS_SDK_HOME = sdkHome;
         env.DEVECO_SDK_HOME = sdkHome;

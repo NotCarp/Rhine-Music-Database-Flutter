@@ -276,7 +276,7 @@ test('HarmonyOS CI workflow covers both modes, both architectures and unsigned a
         workflow,
         /name: Verify cached toolchain[\s\S]*node scripts\/install-ohos-ci-toolchain\.cjs/,
     );
-    assert.match(workflow, /26\.0\.1\.450-hms-r3/);
+    assert.match(workflow, /26\.0\.1\.450-hms-r4/);
     assert.match(workflow, /npm run test:ohos -- --online/);
     assert.match(workflow, /npm run build:node:ohos --/);
     assert.match(workflow, /npm run build:openssl:ohos --/);
@@ -378,8 +378,8 @@ test('HarmonyOS CI toolchain installer unpacks SDK, strips emulator and is idemp
     assert.equal(fs.existsSync(path.join(toolsRoot, 'sdk', 'default', 'hms', 'js')), true);
     assert.equal(fs.existsSync(path.join(toolsRoot, 'sdk', 'default', 'hms', 'previewer')), true);
     assert.equal(fs.existsSync(path.join(toolsRoot, 'sdk', 'default', 'openharmony', 'previewer')), true);
-    const hvigorPackage = JSON.parse(fs.readFileSync(path.join(toolsRoot, 'hvigor', 'package.json'), 'utf8'));
-    assert.equal(hvigorPackage.type, 'commonjs');
+    const toolchainPackage = JSON.parse(fs.readFileSync(path.join(toolsRoot, 'package.json'), 'utf8'));
+    assert.equal(toolchainPackage.type, 'commonjs');
     assert.equal(fs.existsSync(path.join(workspace, 'output', 'clt', '.ohos-clt-unpack')), false);
     assert.match(
         fs.readFileSync(path.join(toolsRoot, '.rhine-toolchain-version'), 'utf8'),
@@ -437,13 +437,13 @@ test('HarmonyOS CI toolchain installer hashes multi-gigabyte archives with strea
 
 test('HarmonyOS CI toolchain isolates CommonJS Hvigor from repository ESM package type', () => {
     const installer = fs.readFileSync(path.join(root, 'scripts', 'install-ohos-ci-toolchain.cjs'), 'utf8');
-    assert.match(installer, /function ensureHvigorPackageBoundary\(toolsRoot\)/);
-    assert.match(installer, /ensureHvigorPackageBoundary\(toolsRoot\);/);
+    assert.match(installer, /function ensureToolchainPackageBoundary\(toolsRoot\)/);
+    assert.match(installer, /ensureToolchainPackageBoundary\(toolsRoot\);/);
     assert.match(installer, /"private": true,\\n    "type": "commonjs"/);
     const buildSource = fs.readFileSync(path.join(root, 'scripts', 'build-flutter-ohos.cjs'), 'utf8');
     assert.match(
         buildSource,
         /const relativeToolchain = harmonyRoot \? path\.relative\(root, harmonyRoot\) : '';/,
     );
-    assert.match(buildSource, /path\.join\(harmonyRoot, 'hvigor', 'package\.json'\)/);
+    assert.match(buildSource, /path\.join\(harmonyRoot, 'package\.json'\)/);
 });
