@@ -55,7 +55,20 @@ jobs:
       - name: Check out Flutter path dependency for contract tests
         shell: bash
         run: |
-          git submodule update --init --depth 1 third_party/Flick
+          retry() {
+            local label="$1"
+            shift
+            for attempt in 1 2 3; do
+              if "$@"; then
+                return 0
+              fi
+              echo "::warning::${label} failed (attempt ${attempt}/3)"
+              sleep $((attempt * 2))
+            done
+            return 1
+          }
+          retry "Flick checkout" git -c http.version=HTTP/1.1 \
+            submodule update --init --depth 1 third_party/Flick
 
       - uses: subosito/flutter-action@v2
         with:
@@ -297,12 +310,25 @@ jobs:
       - name: Check out HarmonyOS build submodules
         shell: bash
         run: |
-          git submodule update --init --depth 1 \
-            third_party/Flick \
-            third_party/ohos/flutter \
-            third_party/ohos/flutter-packages \
-            third_party/ohos/flutter-packages-ui
-          git -C third_party/ohos/flutter fetch --depth 1 origin \
+          retry() {
+            local label="$1"
+            shift
+            for attempt in 1 2 3; do
+              if "$@"; then
+                return 0
+              fi
+              echo "::warning::${label} failed (attempt ${attempt}/3)"
+              sleep $((attempt * 2))
+            done
+            return 1
+          }
+          for module in third_party/Flick third_party/ohos/flutter \
+            third_party/ohos/flutter-packages third_party/ohos/flutter-packages-ui; do
+            retry "${module} checkout" git -c http.version=HTTP/1.1 \
+              submodule update --init --depth 1 "$module"
+          done
+          retry "Flutter version tag" git -C third_party/ohos/flutter \
+            -c http.version=HTTP/1.1 fetch --depth 1 origin \
             refs/tags/3.50.0+ohos-0.0.1-pre:refs/tags/3.50.0+ohos-0.0.1-pre
           git -C third_party/ohos/flutter-packages-ui sparse-checkout set \
             packages/material_ui packages/cupertino_ui
