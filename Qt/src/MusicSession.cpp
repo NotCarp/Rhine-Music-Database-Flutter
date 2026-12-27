@@ -6,6 +6,7 @@
 #include "PlatformFeatures.h"
 #include <QDateTime>
 #include <QDir>
+#include <QHash>
 #include <QJsonDocument>
 #include <QSaveFile>
 #include <QtConcurrentRun>
@@ -17,6 +18,7 @@
 namespace {
 std::atomic<quint64> sessionSaveGeneration{0};
 std::mutex sessionSaveMutex;
+QHash<QString, QByteArray> lastSavedSessions;
 
 bool writeSessionBytes(const QString &directory, const QByteArray &bytes) {
     QSaveFile file(directory + "/session.json");
@@ -25,6 +27,18 @@ bool writeSessionBytes(const QString &directory, const QByteArray &bytes) {
         qWarning("无法保存上次会话");
         return false;
     }
+    return true;
+}
+
+bool writeSessionIfChanged(const QString &directory, const QByteArray &bytes) {
+    const auto path = directory + "/session.json";
+    if (lastSavedSessions.value(directory) == bytes && QFile::exists(path)) {
+        return true;
+    }
+    if (!writeSessionBytes(directory, bytes)) {
+        return false;
+    }
+    lastSavedSessions.insert(directory, bytes);
     return true;
 }
 
@@ -351,10 +365,10 @@ bool MusicLibrary::restoreSessionState(const QJsonObject &saved) {
     return true;
 }
 
-QJsonObject NativeApplication::sessionState() const {
+QJsonObject NativeApplication::sessionState(bool includePlaybackState) const {
     return {{"version", 1},
             {"library", music.sessionState()},
-            {"player", music.player.sessionState()},
+            {"player", music.player.sessionState(includePlaybackState)},
             {"view", QJsonObject{{"mode", m_scene->mode()},
                                  {"selected", m_scene->selection()},
                                  {"tab", hud.tab},
@@ -407,11 +421,34 @@ bool NativeApplication::restoreSessionState(const QJsonObject &saved) {
 }
 
 void NativeApplication::saveSession() {
+    writeSession(false, false);
+}
+
+void NativeApplication::saveSessionOnExit() {
+    writeSession(true, true);
+}
+
+void NativeApplication::saveSessionSync() {
+    writeSession(true, true);
+}
+
+void NativeApplication::writeSession(bool includePlaybackState, bool synchronous) {
     if (m_host->offline) {
         return;
     }
-    const auto snapshot = sessionState();
     const auto directory = AppStorage::dataDirectory();
+    const auto snapshot = sessionState(includePlaybackState);
+    if (synchronous) {
+        sessionSaveGeneration.fetch_add(1, std::memory_order_relaxed);
+        const auto bytes = QJsonDocument(snapshot).toJson(QJsonDocument::Compact);
+        if (bytes.size() > 64 * 1024 * 1024) {
+            qWarning("会话过大，已保留原有存档");
+            return;
+        }
+        std::lock_guard lock(sessionSaveMutex);
+        writeSessionIfChanged(directory, bytes);
+        return;
+    }
     const auto generation = sessionSaveGeneration.fetch_add(1, std::memory_order_relaxed) + 1;
     (void)QtConcurrent::run([snapshot, directory, generation] {
         const auto bytes = QJsonDocument(snapshot).toJson(QJsonDocument::Compact);
@@ -423,22 +460,6 @@ void NativeApplication::saveSession() {
         if (sessionSaveGeneration.load(std::memory_order_relaxed) != generation) {
             return;
         }
-        writeSessionBytes(directory, bytes);
+        writeSessionIfChanged(directory, bytes);
     });
-}
-
-void NativeApplication::saveSessionSync() {
-    if (m_host->offline) {
-        return;
-    }
-    const auto snapshot = sessionState();
-    sessionSaveGeneration.fetch_add(1, std::memory_order_relaxed);
-    const auto bytes = QJsonDocument(snapshot).toJson(QJsonDocument::Compact);
-    const auto directory = AppStorage::dataDirectory();
-    if (bytes.size() > 64 * 1024 * 1024) {
-        qWarning("会话过大，已保留原有存档");
-        return;
-    }
-    std::lock_guard lock(sessionSaveMutex);
-    writeSessionBytes(directory, bytes);
 }

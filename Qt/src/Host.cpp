@@ -2237,6 +2237,7 @@ const QStringList &preferenceKeys() {
 #endif
         "archive-tutorial",
         "detail-autoplay",
+        "resume-playback",
         "skip-detail-on-switch",
         "archive-disc-action",
         "archive-disc-double-click-action",
@@ -2254,6 +2255,7 @@ const QStringList &preferenceKeys() {
         "scene-enhancement",
         "play-button-style",
         "taskbar-title",
+        "song-id",
         "ui-sounds",
         "text-scale",
         "archive-mask-strength",
