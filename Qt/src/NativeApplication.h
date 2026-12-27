@@ -9,10 +9,11 @@ class NativeApplication : public QObject {
                       QObject *parent = nullptr);
     void initialize();
     void setStartupScenePrepared();
-    QJsonObject sessionState() const;
+    QJsonObject sessionState(bool includePlaybackState = false) const;
     bool restoreSessionState(const QJsonObject &saved);
     void saveSession();
     void saveSessionSync();
+    void saveSessionOnExit();
     struct StepResult {
         bool ok = false;
         QJsonArray commands;
@@ -58,7 +59,7 @@ class NativeApplication : public QObject {
     void completeProtectedStartup();
     void traceProtectedStartup(const char *event) const;
     void finishStartup();
+    void writeSession(bool includePlaybackState, bool synchronous);
     QString m_startupDetailKey;
-    QByteArray m_lastSavedSession;
     void playViewerTransition(bool wasVisible);
 };
