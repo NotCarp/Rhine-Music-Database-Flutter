@@ -364,12 +364,7 @@ void NativeHud::libraryResultList(double x, double y, double width) {
     const auto railTop = viewport.top() + 8;
     const auto railHeight = viewport.height() - 16;
     const auto track = QRectF(railX, railTop, 3, railHeight);
-    const auto rail =
-        HudScroll::rail(track, savedRowCount * ResultRowHeight, viewport.height(), savedScroll, 30.);
-    fill(track.x(), track.y(), track.width(), track.height(), faintInk(ink(), 0.10));
-    if (rail.visible) {
-        fill(rail.thumb.x(), rail.thumb.y(), rail.thumb.width(), rail.thumb.height(), faintInk(ink(), 0.45));
-    }
+    drawRail(HudRail::Saved, track, savedRowCount * ResultRowHeight - viewport.height(), savedScroll);
 }
 
 DiscoverArtwork &NativeHud::prepareLibraryArtwork(const QVector<Row> &rows, int lane, int first, int last,
