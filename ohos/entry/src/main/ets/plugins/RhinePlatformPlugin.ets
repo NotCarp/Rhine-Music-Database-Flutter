@@ -230,14 +230,14 @@ export default class RhinePlatformPlugin implements FlutterPlugin, AbilityAware 
           result.success(packageInfo());
           return;
         case 'pluginDir':
-          this.nodeHost.ensureStarted().then(() => {
-            hilog.info(LOG_DOMAIN, LOG_TAG, 'pluginDir ensuring started, status=%{public}s',
-              JSON.stringify(this.nodeHost.status()));
-            result.success(`${this.appContext.filesDir}/plugins`);
-          }).catch((error: Object) => {
+          // 目录解析是插件初始化的同步前置条件，不能把 Node 运行时握手
+          // 放在这条关键路径上。后台启动失败由 plugin_bridge/status 报错，
+          // 这里先返回可写目录，避免启动期等待/原生崩溃直接冻结首屏。
+          const pluginDirectory = `${this.appContext.filesDir}/plugins`;
+          this.nodeHost.ensureStarted().catch((error: Object) => {
             hilog.warn(LOG_DOMAIN, LOG_TAG, 'pluginDir ensureStarted failed: %{public}s', `${error}`);
-            result.success(`${this.appContext.filesDir}/plugins`);
           });
+          result.success(pluginDirectory);
           return;
         case 'openUrl': {
           const url = (call.argument('url') as string) ?? '';

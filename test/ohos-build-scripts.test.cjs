@@ -134,6 +134,11 @@ test('OHOS entry routes FullMode before starting the Flutter surface', () => {
     assert.match(entry, /readPersistedMode\(/);
     assert.match(entry, /routeEntryToFullMode\(/);
     assert.match(entry, /onNewWant\(/);
+    assert.match(
+        entry,
+        /readPersistedMode\([\s\S]*redirectToFull = true;[\s\S]*super\.onCreate\(want, launchParam\);/,
+    );
+    assert.doesNotMatch(entry, /redirectedToFull\s*=\s*true;\s*return;/);
     assert.match(entry, /applyRotationPolicy\(/);
     assert.match(mode, /readPersistedMode\(/);
     assert.match(mode, /value === 'full'/);
@@ -145,6 +150,10 @@ test('OHOS entry routes FullMode before starting the Flutter surface', () => {
     assert.match(module, /"launchType":\s*"singleton"/);
     assert.match(module, /"removeMissionAfterTerminate":\s*true/);
     assert.match(platformPlugin, /terminateSelf\(/);
+    assert.match(
+        platformPlugin,
+        /const pluginDirectory = `\$\{this\.appContext\.filesDir\}\/plugins`;[\s\S]*this\.nodeHost\.ensureStarted\(\)[\s\S]*result\.success\(pluginDirectory\);/,
+    );
 });
 
 test('OHOS names use the canonical product name', () => {
