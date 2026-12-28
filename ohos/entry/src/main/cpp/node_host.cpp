@@ -19,8 +19,10 @@ bool g_started = false;
 
 void *nodeThreadMain(void *raw) {
     auto *args = static_cast<StartArgs *>(raw);
+    OH_LOG_INFO(LOG_APP, "[rhine-node] loading libnode.so.137");
     void *handle = dlopen("libnode.so.137", RTLD_NOW | RTLD_GLOBAL);
     if (handle == nullptr) {
+        OH_LOG_WARN(LOG_APP, "[rhine-node] libnode.so.137 unavailable, trying libnode.so");
         handle = dlopen("libnode.so", RTLD_NOW | RTLD_GLOBAL);
     }
     if (handle == nullptr) {
@@ -40,6 +42,7 @@ void *nodeThreadMain(void *raw) {
         delete args;
         return nullptr;
     }
+    OH_LOG_INFO(LOG_APP, "[rhine-node] calling node::Start argc=%{public}d", args->argc);
     const int code = start(args->argc, args->argv);
     OH_LOG_ERROR(LOG_APP, "[rhine-node] node::Start returned %{public}d", code);
     delete[] args->argv;
