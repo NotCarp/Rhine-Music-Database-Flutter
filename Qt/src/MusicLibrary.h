@@ -348,6 +348,13 @@ class MusicLibrary : public QObject {
     bool trackLoad = false;
     bool albumLoaded = false;
     bool writeLoading = false;
+    bool favoritePending(const QJsonObject &track) const {
+        return writeLoading && !m_syncingFavoriteId.isEmpty() && track["id"] == m_syncingFavoriteId &&
+               track["provider"].toString(provider) == provider;
+    }
+    QString pendingUnfavoriteRow() const {
+        return writeLoading && directory && directory == m_removingFrom.lock() ? m_syncingFavoriteId : QString{};
+    }
     bool privateSelection = false;
     int searchCursor = 0;
     int playlistCursor = 0;
@@ -403,6 +410,7 @@ class MusicLibrary : public QObject {
     void archiveCollectionCacheCleared();
     void pluginLoginSucceeded();
     void favoriteFeedback(QString message);
+    void favoriteAnnouncement(QString message);
 
   private:
     enum class Change { General, ArchiveSelection };
@@ -490,6 +498,7 @@ class MusicLibrary : public QObject {
     void archivePlaylistEdited(const QString &id, bool tracksChanged);
     void appleFavoriteAdded(const QJsonObject &song);
     void scheduleAppleFavorites(int attempt = 0);
+    QString m_syncingFavoriteId;
     QJsonArray m_pendingAppleFavorites;
     QSet<QString> m_removedAppleFavorites;
     std::weak_ptr<MusicDirectory> m_removingFrom;

@@ -2936,6 +2936,12 @@ bool NativeHud::animating(double time) const {
     if (reduced) {
         return !motion.finished() || closing;
     }
+    if (modal.isEmpty() && !frame["viewer"].toBool() &&
+        (m_music->favoritePending(m_music->player.current) ||
+         (frame["mode"] == "detail" && m_music->favoritePending(m_music->current)) ||
+         (frame["mode"] == "archive" && !m_music->pendingUnfavoriteRow().isEmpty()))) {
+        return true;
+    }
     if (m_settingsFlick) {
         return true;
     }

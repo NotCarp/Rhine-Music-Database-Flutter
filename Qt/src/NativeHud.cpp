@@ -1355,6 +1355,7 @@ void NativeHud::drawMobile(double time, const QString &scope, double stageWidth)
     mobile["selectedSongIsCurrent"] =
         PlaybackQueue::identity(m_music->current) == PlaybackQueue::identity(m_music->player.current);
     const auto selectedLiked = m_music->songLiked(m_music->current);
+    mobile["favoritePending"] = m_music->favoritePending(m_music->current);
     mobile["selectedSongLiked"] = selectedLiked ? QJsonValue(*selectedLiked) : QJsonValue(QJsonValue::Null);
     mobile["lyricDocument"] = m_music->player.lyrics.document();
     if (lyricsMode) {
@@ -1485,6 +1486,7 @@ void NativeHud::drawMobile(double time, const QString &scope, double stageWidth)
     if (archiveVisible && !archiveOverview && !commentsMode) {
         mobile["swipeScope"] = archiveSwipeScope();
         mobile["canRemoveArchiveTrack"] = canRemoveArchiveTrack();
+        mobile["pendingUnfavorite"] = m_music->pendingUnfavoriteRow();
         mobile["archiveWriteBusy"] = m_music->writeLoading;
         mobile["swipeToken"] = m_archiveSwipeToken;
         mobile["swipeDistance"] = m_archiveSwipeDistance;

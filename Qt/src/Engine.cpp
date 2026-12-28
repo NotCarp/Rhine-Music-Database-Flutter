@@ -148,12 +148,14 @@ Engine::Engine(QString path, bool offline, QObject *parent, PlaybackConnection *
     connect(&app->hud, &NativeHud::impulseRequested, this, &Engine::impulseRequested);
     connect(&app->hud, &NativeHud::pluginPackageRequested, this, &Engine::pluginPackageRequested);
 #if QT_CONFIG(accessibility)
-    connect(&app->hud, &NativeHud::queueFeedbackShown, this, [this](const QString &message) {
+    const auto announce = [this](const QString &message) {
         if (m_window && QAccessible::isActive()) {
             QAccessibleAnnouncementEvent announcement(m_window.data(), message);
             QAccessible::updateAccessibility(&announcement);
         }
-    });
+    };
+    connect(&app->hud, &NativeHud::queueFeedbackShown, this, announce);
+    connect(&app->music, &MusicLibrary::favoriteAnnouncement, this, announce);
 #endif
     connect(&host, &Host::pluginInstallFinished, this, [this] {
         QTimer::singleShot(0, this, &Engine::startNextPluginImport);

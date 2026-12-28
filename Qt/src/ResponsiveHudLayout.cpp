@@ -559,8 +559,12 @@ void ResponsiveHudLayout::player(ResponsiveHudCanvas &c, bool immersive, const Q
             c.rightText(remaining, 355., timeY, 10., "demibold", timeColor);
         }
         const double cy = dockTop + 86.;
-        c.icon(m_player.liked ? "heart-filled" : "heart", 48., cy - 10., 20.,
-               m_player.liked ? c.likedColor() : QJsonArray{.93, .96, 1., m_player.canLike ? .86 : .42});
+        if (m_player.favoriteProgressTime) {
+            PlayerBar::appendFavoriteProgress(c.commands, {58., cy}, 20., c.likedColor(), *m_player.favoriteProgressTime);
+        } else {
+            c.icon(m_player.liked ? "heart-filled" : "heart", 48., cy - 10., 20.,
+                   m_player.liked ? c.likedColor() : QJsonArray{.93, .96, 1., m_player.canLike ? .86 : .42});
+        }
         GlassPlayerBar::appendSkipIcon(c.commands, {125., cy}, 18.5, -1., {.97, .98, 1., .96});
         GlassPlayerBar::appendPlayIcon(c.commands, {196.5, cy}, 29., m_player, {.97, .98, 1., 1.});
         GlassPlayerBar::appendSkipIcon(c.commands, {268., cy}, 18.5, 1., {.97, .98, 1., .96});
@@ -741,6 +745,9 @@ void ResponsiveHudLayout::player(ResponsiveHudCanvas &c, bool immersive, const Q
             const double x = 26 + index * (292. / (controlCount - 1));
             if (index == 2) {
                 PlayerBar::appendPlayButton(c.commands, m_player, {x + 22, top + 90}, 52, c.ink, c.paper);
+            } else if (index == 0 && m_player.favoriteProgressTime) {
+                PlayerBar::appendFavoriteProgress(c.commands, {x + 22., top + 90.}, 23., c.ink,
+                                                  *m_player.favoriteProgressTime);
             } else {
                 const auto color = index == 0 && m_player.liked && c.glass() ? c.likedColor() : c.ink;
                 c.icon(icons[index], x + 10, top + 79, 23, color);

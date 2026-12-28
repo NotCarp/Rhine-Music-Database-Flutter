@@ -220,7 +220,11 @@ HudUi::Canvas NativeHud::componentCanvas() {
         },
         [this](QRectF rect, bool liked) {
             if (!m_contentSink) {
-                PlayerBar::appendFavoriteIcon(commands, rect.center(), liked, ink());
+                if (m_music->favoritePending(m_music->current)) {
+                    PlayerBar::appendFavoriteProgress(commands, rect.center(), 24., ink(), reduced ? -1. : lastTime);
+                } else {
+                    PlayerBar::appendFavoriteIcon(commands, rect.center(), liked, ink());
+                }
             }
         },
         [this](QString value, double size, QString weight) { return m_glyphs->width(value, size, weight); }};

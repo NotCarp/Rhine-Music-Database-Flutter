@@ -13724,7 +13724,8 @@ static bool checkFavoriteSwipe(const QString &root, Glyphs &glyphs, const QJsonO
         if (route.endsWith("/mutate")) {
             writes.append(params["args"]);
         }
-        const QJsonObject result{{"state", "not-subscribed"}};
+        const bool liked = params["args"].toArray().at(1).toObject()["like"].toBool();
+        const QJsonObject result{{"state", liked ? "subscribed" : "not-subscribed"}};
         return QJsonObject{{"body", QJsonObject{{"code", reject ? 503 : 200}, {"value", result}}}};
     };
     NativeHud hud(&host, &glyphs, &music, {});
@@ -13739,16 +13740,43 @@ static bool checkFavoriteSwipe(const QString &root, Glyphs &glyphs, const QJsonO
         qCritical() << "Missing favorite removal" << provider << marker << hit["swipeWidth"];
         return false;
     }
+    const bool apple = provider == "apple";
     bool immediate = true;
     bool busy = true;
+    bool toast = false;
+    QObject::connect(&music, &MusicLibrary::favoriteFeedback, &hud, [&](const QString &) { toast = true; });
+    const auto dots = [&](double diameter) {
+        QJsonArray result;
+        for (const auto &value : hud.commands) {
+            const auto op = value.toArray();
+            if (op.at(0) == "ellipse" && op.at(4) == diameter && op.at(5) == diameter) result.append(op);
+        }
+        return result;
+    };
     const auto submit = [&] {
         hud.action(remove);
-        immediate &= music.writeLoading && music.directory->songs == QJsonArray{first} &&
-                     music.directory->ids == QJsonArray{"101"} && music.directory->cursor == 1;
+        hud.setArchiveSwipe({}, 0.);
         hud.draw(frame, 500., 2.1);
+        if (apple) {
+            const auto spinner = dots(3.4);
+            busy &= music.pendingUnfavoriteRow() == "102" && music.favoritePending(second) &&
+                    !music.favoritePending(first) && music.directory->songs == QJsonArray{first, second} &&
+                    music.directory->cursor == 2 && spinner.size() == 8 && !hasAction(hud.hits, remove);
+            hud.draw(frame, 500., 2.35);
+            busy &= dots(3.4) != spinner;
+            hud.reduced = true;
+            hud.draw(frame, 500., 2.4);
+            const auto still = dots(3.4);
+            hud.draw(frame, 500., 2.7);
+            busy &= still.size() == 8 && dots(3.4) == still;
+            hud.reduced = false;
+        } else {
+            immediate &= music.writeLoading && music.directory->songs == QJsonArray{first} &&
+                         music.directory->ids == QJsonArray{"101"} && music.directory->cursor == 1;
+        }
         const auto other = getHit(hud.hits, "open")["swipeToken"].toString();
         hud.setArchiveSwipe(other, 110.);
-        hud.draw(frame, 500., 2.2);
+        hud.draw(frame, 500., 2.8);
         busy &= hasAction(hud.hits, "mobile:swipe-next:" + other) &&
                 hasAction(hud.hits, "mobile:swipe-busy:" + other) &&
                 !hasAction(hud.hits, "mobile:swipe-remove:" + other);
@@ -13757,12 +13785,13 @@ static bool checkFavoriteSwipe(const QString &root, Glyphs &glyphs, const QJsonO
                                                   [&](const QString &text) { feedback = text; });
         hud.action("mobile:swipe-busy:" + other);
         QObject::disconnect(connection);
-        busy &= feedback.contains(QStringLiteral("正在同步"));
+        busy &= (apple ? feedback.isEmpty() : feedback.contains(QStringLiteral("正在同步")));
         QElapsedTimer timer;
         timer.start();
         while (music.writeLoading && timer.elapsed() < 2000) {
             QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
         }
+        busy &= music.pendingUnfavoriteRow().isEmpty() && !music.favoritePending(second) && (!apple || !toast);
     };
     submit();
     if (music.writeLoading || writes.size() != 1 || music.directory->songs != QJsonArray{first, second} ||
@@ -13788,6 +13817,37 @@ static bool checkFavoriteSwipe(const QString &root, Glyphs &glyphs, const QJsonO
     if (!immediate) {
         qCritical() << "Swipe removal waited for server" << provider;
         return false;
+    }
+    if (apple) {
+        const QJsonObject detail{{"mode", "detail"}, {"detail", 1}, {"glassCase", true}};
+        music.current = first;
+        hud.draw(detail, 500., 3.);
+        hud.action("music:like");
+        hud.draw(detail, 500., 3.1);
+        const auto pulse = dots(2.4);
+        hud.draw(detail, 500., 3.45);
+        if (!music.favoritePending(first) || pulse.isEmpty() || pulse == dots(2.4) ||
+            hasAction(hud.hits, "music:like") || toast) {
+            qCritical() << "Missing inline favorite progress" << pulse.size() << music.writeLoading;
+            return false;
+        }
+        music.current = second;
+        hud.draw(detail, 500., 3.5);
+        if (!dots(2.4).isEmpty()) {
+            qCritical() << "Favorite progress followed a different song";
+            return false;
+        }
+        QElapsedTimer timer;
+        timer.start();
+        while (music.writeLoading && timer.elapsed() < 2000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        }
+        music.current = first;
+        hud.draw(detail, 500., 3.6);
+        if (music.writeLoading || !dots(2.4).isEmpty() || toast || !hasAction(hud.hits, "music:like")) {
+            qCritical() << "Favorite control did not recover";
+            return false;
+        }
     }
     // Apple 资料库歌曲和普通收藏歌单不能显示删除。
     music.directory->item = MusicData::item("playlist", "archive:source:1", "Library", {}, provider);
