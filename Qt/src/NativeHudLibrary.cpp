@@ -468,7 +468,8 @@ void NativeHud::loginPanel(double x, double y, double width) {
     const auto methodDescriptor = registry.loginMethod(music.provider, music.loginMethod);
     const auto type = methodDescriptor["type"].toString();
     const auto notice = registry.text(music.provider, "deviceNotice");
-    const auto drawDeviceNotice = [&](double noticeY) {
+    const double lineStep = 18. * textScale();
+    const auto drawDeviceNotice = [&](double noticeY, double availableHeight = 0.) {
         if (notice.isEmpty()) {
             return 0;
         }
@@ -476,12 +477,25 @@ void NativeHud::loginPanel(double x, double y, double width) {
             m_contentSink->text(notice);
             return 1;
         }
-        const auto lines = m_glyphs->wrap(notice, width - 106, 13);
-        const double lineStep = 18. * textScale();
-        for (int index = 0; index < lines.size(); ++index) {
-            text(lines.at(index), x + 53, noticeY + index * lineStep, 13);
+        auto lines = m_glyphs->wrap(notice, width - 106, 13);
+        const int capacity = availableHeight > 0 ? std::max(1, int(availableHeight / lineStep))
+                                                 : int(lines.size());
+        int first = 0;
+        if (lines.size() > capacity) {
+            // 超长提示在固定区域内翻页，给状态和底部操作保留空间。
+            constexpr double pageWidth = 128.;
+            lines = m_glyphs->wrap(notice, width - 106 - pageWidth - 12, 13);
+            const int pages = (int(lines.size()) + capacity - 1) / capacity;
+            listOffset %= pages;
+            first = listOffset * capacity;
+            const auto label = QStringLiteral("%1/%2 →").arg(listOffset + 1).arg(pages);
+            button(label, x + width - 53 - pageWidth, noticeY, pageWidth, 36, "login-notice:next", 13);
         }
-        return int(lines.size());
+        const int count = std::min(capacity, int(lines.size()) - first);
+        for (int index = 0; index < count; ++index) {
+            text(lines.at(first + index), x + 53, noticeY + index * lineStep, 13);
+        }
+        return count;
     };
     double statusY = y + 600.;
     if (type == "qr" || (type.isEmpty() && (music.loginMethod == "qr" || music.loginMethod == "wechat"))) {
@@ -509,9 +523,9 @@ void NativeHud::loginPanel(double x, double y, double width) {
             text("短信验证码", x + 53, y + 391, 14);
             text("按 ENTER 登录", x + 53, y + 532, 12);
             const double noticeY = y + 556.;
-            const int noticeLines = drawDeviceNotice(noticeY);
+            const int noticeLines = drawDeviceNotice(noticeY, 112.);
             if (noticeLines > 0) {
-                statusY = std::max(statusY, noticeY + noticeLines * 18. * textScale() + 10.);
+                statusY = std::max(statusY, noticeY + noticeLines * lineStep + 10.);
             }
         }
     }

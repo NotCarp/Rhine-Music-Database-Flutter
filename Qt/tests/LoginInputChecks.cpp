@@ -11,6 +11,17 @@
 #include <QQuickView>
 #include <QThread>
 
+static QRectF loginHit(const NativeHud &hud, const QString &action, const QString &label = {}) {
+    for (const auto &value : hud.hits) {
+        const auto h = value.toObject();
+        if (h["action"] == action && (label.isEmpty() || h["label"] == label)) {
+            return QRectF(h["x"].toDouble(), h["y"].toDouble(), h["width"].toDouble(),
+                          h["height"].toDouble());
+        }
+    }
+    return {};
+}
+
 static bool checkLoginInput(const QString &root, const QString &method, const QSize &size) {
     Engine engine(root, true);
     auto &music = engine.app->music;
@@ -47,25 +58,15 @@ static bool checkLoginInput(const QString &root, const QString &method, const QS
     hud.reduced = true;
     hud.openModal("login");
     engine.step(2.);
-    const auto hit = [&](const QString &action) {
-        for (const auto &value : hud.hits) {
-            const auto h = value.toObject();
-            if (h["action"] == action) {
-                return QRectF(h["x"].toDouble(), h["y"].toDouble(), h["width"].toDouble(),
-                              h["height"].toDouble());
-            }
-        }
-        return QRectF();
-    };
-    const auto sms = hit("music:login-method:" + method);
+    const auto sms = loginHit(hud, "music:login-method:" + method);
     if (size.width() > size.height()) {
-        const auto variant = hit("music:variant:intl");
-        const auto other = hit("music:variant:cn");
-        const auto qr = hit("music:login-method:qr");
-        const auto device = hit("music:login-method:yt-device");
+        const auto variant = loginHit(hud, "music:variant:intl");
+        const auto other = loginHit(hud, "music:variant:cn");
+        const auto qr = loginHit(hud, "music:login-method:qr");
+        const auto device = loginHit(hud, "music:login-method:yt-device");
         if (variant.isEmpty() || other.isEmpty() || qr.isEmpty() || device.isEmpty() || sms.isEmpty() ||
             variant.top() != other.top() || qr.top() != device.top() || qr.top() != sms.top() ||
-            qMax(variant.bottom(), other.bottom()) > qr.top() || hit("music:qr").isEmpty()) {
+            qMax(variant.bottom(), other.bottom()) > qr.top() || loginHit(hud, "music:qr").isEmpty()) {
             qCritical() << "Missing or overlapping login rows or custom QR action" << variant << other << qr
                         << device << sms;
             return false;
@@ -192,8 +193,12 @@ static bool checkLoginDeviceNotice(const QString &root) {
         {"display", QJsonObject{{"name", "PlainProvider"}}},
         {"capabilities", QJsonObject{{"login", true}}},
         {"login", QJsonObject{{"methods", methods}}}};
-    ProviderRegistry::instance().load(
-        root, {QJsonObject{{"manifest", withNotice}}, QJsonObject{{"manifest", withoutNotice}}});
+    auto longNotice = withNotice;
+    longNotice["id"] = "long-notice";
+    longNotice["strings"] = QJsonObject{{"deviceNotice", "提示1\n提示2\n提示3\n提示4\n提示5\n提示6\n提示7\n提示8"}};
+    ProviderRegistry::instance().load(root, {QJsonObject{{"manifest", withNotice}},
+                                             QJsonObject{{"manifest", withoutNotice}},
+                                             QJsonObject{{"manifest", longNotice}}});
     engine.host.fixture = [](const QString &, const QJsonObject &) {
         return QJsonObject{{"body", QJsonObject{{"code", 200}}}};
     };
@@ -258,6 +263,30 @@ static bool checkLoginDeviceNotice(const QString &root) {
                     << statusYs;
         return false;
     }
+
+    for (const auto &scale : {"100", "130"}) {
+        engine.host.preferenceChanged("text-scale", scale);
+        openProvider("long-notice", "phone", {960, 540}, "验证码错误");
+        const auto status = findTexts("验证码错误");
+        const auto skip = loginHit(hud, "close-modal", "本轮跳过账号验证");
+        if (status.isEmpty() || skip.isEmpty() || status.first() + 26 > skip.top()) {
+            qCritical() << "SMS status overlaps skip button" << scale << status << skip;
+            return false;
+        }
+        if (findTexts("提示1").isEmpty() || loginHit(hud, "login-notice:next").isEmpty()) {
+            qCritical() << "Missing first SMS notice page or navigation" << allText();
+            return false;
+        }
+        hud.action("login-notice:next");
+        stepTime += 0.1;
+        engine.step(stepTime);
+        const auto last = findTexts("提示8");
+        if (last.isEmpty() || last.first() + 18 > status.first()) {
+            qCritical() << "Last SMS notice line missing or overlaps status" << last << status;
+            return false;
+        }
+    }
+    engine.host.preferenceChanged("text-scale", "100");
 
     // 移动端 / 窄屏：手机号验证码分支通过语义内容端口同样显示 deviceNotice
     openProvider("notice-provider", "phone", {393, 852}, QStringLiteral("请输入短信验证码"));

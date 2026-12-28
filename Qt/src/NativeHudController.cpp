@@ -1313,6 +1313,11 @@ void NativeHud::playerAction(const QStringList &parts) {
 
 /** 动作字符串保持原有输入协议，控制器直接更新原生音乐状态和场景。 */
 void NativeHud::action(QString value) {
+    if (modal == "login" && value == "login-notice:next") {
+        ++listOffset;
+        m_host->invalidate();
+        return;
+    }
     if (value == "detail:more") {
         m_songActionsExpanded = !m_songActionsExpanded;
         m_host->invalidate();

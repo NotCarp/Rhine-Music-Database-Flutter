@@ -677,6 +677,7 @@ void NativeHud::musicAction(const QStringList &parts, const QString &value) {
             return;
         }
         music.cancelLogin();
+        listOffset = 0;
         music.loginMethod = method;
         music.loginStatus.clear();
         if (descriptor["type"].toString() == "qr") {
