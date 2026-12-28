@@ -141,12 +141,14 @@ hdc shell snapshot_display -f /data/local/tmp/rhine.jpeg
 hdc file recv /data/local/tmp/rhine.jpeg output/rhine.jpeg
 ```
 
-FullMode 通过单实例 `QAbility`（`launchType: singleton`、
-`isolationProcess: false`）在同进程加载 Qt 动态库；LiteMode 留在
+FullMode 通过 `QAbility`（`launchType: specified`、
+`isolationProcess: false`）在同进程加载 Qt 动态库；`QAbilityStage.onAcceptWant()`
+按 Qt OHOS 模板返回 instanceKey，完成窗口实例协商。LiteMode 留在
 `EntryAbility` 的 Flutter 引擎。应用名统一为 `RHINE MUSIC DATABASE`，桌面
 图标只属于 `EntryAbility`。`EntryAbility` 在创建 Flutter 窗口前读取
-`FlutterSharedPreferences` 中的 `flutter.rhine.mode`：值为 `full` 时跳过
-Flutter 初始化，在窗口阶段转到 `QAbility`，等待 `QAbility` 就绪后终止入口
+`FlutterSharedPreferences` 中的 `flutter.rhine.mode`：值为 `full` 时记录
+FullMode 路由，仍完成 `FlutterAbility` 生命周期初始化但不加载 Flutter 内容，
+在窗口阶段转到 `QAbility`，等待 `QAbility` 就绪后终止入口
 任务；`removeMissionAfterTerminate: true` 会从最近任务中清掉这个空入口，
 因此从桌面再次点击图标时只复用现有 Qt 任务，不会再出现 Flutter 模式页与 Qt
 窗口交替闪烁。模式握手文件是应用 `filesDir/rhine-mode`：Qt 写 `full`/`lite`，
