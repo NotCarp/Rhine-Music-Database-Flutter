@@ -340,10 +340,7 @@ jobs:
           RHINE_SENTRY_ENVIRONMENT: ${{ inputs.release_version != '' && (vars.RHINE_SENTRY_ENVIRONMENT || 'production') || 'development' }}
       # 仅在正式发布时导入签名证书与公证 API Key，避免普通推送或 PR 访问敏感凭据。
       - name: Import macOS signing and notarization credentials
-        if: >-
-          runner.os == 'macOS' &&
-          inputs.release_version != '' &&
-          secrets.APPLE_DEVELOPER_ID_P12_BASE64 != ''
+        if: runner.os == 'macOS' && inputs.release_version != ''
         shell: bash
         env:
           APPLE_DEVELOPER_ID_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
@@ -353,6 +350,10 @@ jobs:
           APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
         run: |
           set -euo pipefail
+          if [[ -z "$APPLE_DEVELOPER_ID_P12_BASE64" ]]; then
+            echo "::notice::APPLE_DEVELOPER_ID_P12_BASE64 is not configured; skipping macOS signing and notarization"
+            exit 0
+          fi
           for var in APPLE_DEVELOPER_ID_P12_PASSWORD APPLE_NOTARY_KEY_BASE64 APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID; do
             if [[ -z "${!var}" ]]; then
               echo "::error::Missing required macOS signing or notarization secret: $var"
