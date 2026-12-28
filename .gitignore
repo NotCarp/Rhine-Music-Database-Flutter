@@ -77,3 +77,8 @@ Thumbs.db
 # Apple signing credentials
 *.[pP]8
 *.[pP]12
+
+# Nix 本地构建结果符号链接与 Gradle 本地缓存
+/result
+/result-*
+.gradle/
