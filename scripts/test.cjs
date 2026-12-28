@@ -8,19 +8,6 @@ const win = process.platform === 'win32';
 const resources = path.join(app, resourceDirectory);
 const bridgeRoot = path.join(resources, 'MusicBridge');
 const pluginRoot = path.join(bridgeRoot, 'local-plugins');
-const installedPlugins = fs.existsSync(pluginRoot)
-    ? fs
-          .readdirSync(pluginRoot, { withFileTypes: true })
-          .filter(
-              (entry) =>
-                  entry.isDirectory() &&
-                  !entry.name.startsWith('.') &&
-                  fs.existsSync(path.join(pluginRoot, entry.name, 'manifest.json')),
-          )
-          .map((entry) => entry.name)
-    : [];
-const fullPlugins = installedPlugins.length > 0;
-const coreOnly = installedPlugins.length === 0;
 // 统一使用 python3：多数发行版不再提供 python 命令。
 const python = process.env.PYTHON || (win ? 'python' : 'python3');
 function run(command, args, env = {}) {
@@ -41,6 +28,7 @@ function run(command, args, env = {}) {
 run(python, ['scripts/check-qt-project.py']);
 run(process.execPath, ['scripts/check-music-upstream.cjs']);
 run(process.execPath, ['--test', 'scripts/test-distribution.cjs']);
+run(process.execPath, ['--test', 'scripts/test-testing.cjs']);
 run(process.execPath, ['--test', 'scripts/test-startup-voice-loudness.cjs']);
 run(process.execPath, ['--test', 'scripts/test-ffmpeg-decoders.cjs']);
 run(process.execPath, ['--test', 'scripts/test-ios-bridge-plugin.cjs']);
@@ -48,31 +36,29 @@ run(process.execPath, ['--test', 'scripts/test-plugin-registry.cjs']);
 run(process.execPath, ['--test', 'scripts/test-system-proxy.cjs']);
 run(process.execPath, ['--test', 'scripts/test-plugin-package.cjs']);
 
-run(
-    'ctest',
-    coreOnly || !fullPlugins
-        ? [
-              '--test-dir',
-              'output/qt-build',
-              '--output-on-failure',
-              '-R',
-              `^qt_(${win ? 'audio_output_regression|' : ''}offline|rehearsal_(entry|audio|session|controls|engine)|mv_regression|onboarding_regression|login_input_regression|provider_regression|plugin_market_regression|plugin_initialization_regression|plugin_install_deferral_regression|platform_regression|updater_regression|distribution_settings_regression|playback_settings_(ffmpeg|fallback)|storage_regression|playback_queue_regression|playback_follow_guard_regression|playback_report_regression|archive_playback_source_regression|archive_double_click_regression|archive_disc_actions_regression|archive_track_list_regression|archive_swipe_regression|native_hud_regression|personal_liked_collection_regression|transition_analysis_regression|dsp_regression|apple_dsp_regression|apple_transition_regression|windows_transition_regression|windows_playback_transition_regression|windows_bridge_proxy_regression|global_shortcut_regression|mac_menu_bar_regression|render_policy_regression|disc_label_cache_regression|hud_glass_regression|modern_player_bar_regression|spotlight_search_regression|siren_spotlight_search_regression|song_detail_themes_regression|archive_overview_detail_regression|tuning_input_regression|search_caret_regression|settings_category_highlight_regression|portrait_quality_regression|portrait_cover_viewer_regression|portrait_frost_blur_regression|discovery_single_play_queue_regression|detail_autoplay_queue_regression|panel_scroll_regression|result_list_input_regression|hud_scroll_rails_regression|album_scroll_rail_regression)$`,
-          ]
-        : ['--test-dir', 'output/qt-build', '--output-on-failure'],
-);
+// 所有平台运行当前配置注册的完整测试集。只有测试自己能判定运行时设备是否可用。
+run('ctest', [
+    '--test-dir',
+    'output/qt-build',
+    '--output-on-failure',
+    '--no-tests=error',
+    '--timeout',
+    '180',
+]);
 if (win) {
     run(process.execPath, ['scripts/check-dxc-cache.cjs']);
 }
 // 验证最终应用包
-const bridgeTests = ['Qt/tests/local-lyrics.cjs', 'Qt/tests/local-lyrics-enhanced.cjs', 'Qt/tests/ios-bridge.cjs'];
-if (fullPlugins) {
-    run(process.execPath, ['scripts/check-packaged-bridge.cjs', bridgeRoot]);
-} else if (installedPlugins.length) {
+const bridgeTests = [
+    'Qt/tests/local-lyrics.cjs',
+    'Qt/tests/local-lyrics-enhanced.cjs',
+    'Qt/tests/ios-bridge.cjs',
+];
+if (fs.existsSync(pluginRoot)) {
     run(process.execPath, ['scripts/check-packaged-flavor.cjs', bridgeRoot]);
-    console.log('Per-provider package; full provider bridge regressions skipped.');
+    run(process.execPath, ['scripts/check-packaged-bridge.cjs', bridgeRoot]);
 } else {
     run(process.execPath, ['scripts/check-packaged-core.cjs', bridgeRoot]);
-    console.log('Core-only package; provider bridge regressions skipped.');
 }
 for (const script of bridgeTests) {
     run(process.execPath, [script, bridgeRoot]);
