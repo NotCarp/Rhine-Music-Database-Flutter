@@ -84,9 +84,14 @@ if(APPLE
     find_program(RHINE_NPM_EXECUTABLE NAMES npm REQUIRED)
     get_filename_component(RHINE_QT_KIT "${Qt6_DIR}/../../.." ABSOLUTE)
     if(RHINE_DISTRIBUTION STREQUAL "appstore")
+        # Xcode GUI 构建阶段的 PATH 不含 Homebrew，直接调用绝对路径 node 避免 npm 的 env: node 报错。
+        find_program(RHINE_NODE_EXECUTABLE NAMES node REQUIRED)
+        get_filename_component(RHINE_NODE_DIR "${RHINE_NODE_EXECUTABLE}" DIRECTORY)
         add_custom_command(TARGET RhineMusicDatabase POST_BUILD
-            COMMAND "${RHINE_NPM_EXECUTABLE}" run package:cmake -- "$<TARGET_BUNDLE_DIR:RhineMusicDatabase>"
-                    "${RHINE_QT_KIT}" "$<CONFIG>" --appstore "${CMAKE_BINARY_DIR}"
+            COMMAND "${CMAKE_COMMAND}" -E env "PATH=${RHINE_NODE_DIR}:/usr/bin:/bin:/usr/sbin:/sbin"
+                    "${RHINE_NODE_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/build.cjs" --cmake-package
+                    "$<TARGET_BUNDLE_DIR:RhineMusicDatabase>" "${RHINE_QT_KIT}" "$<CONFIG>"
+                    --appstore "${CMAKE_BINARY_DIR}"
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
             VERBATIM)
         return()

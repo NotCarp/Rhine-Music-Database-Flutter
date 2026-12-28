@@ -30,6 +30,7 @@ execFileSync('cmake', [
     '-DRHINE_DISTRIBUTION=appstore',
     '-DRHINE_RELEASE_BUILD=ON',
     '-DRHINE_PACKAGE_APP=ON',
+    '-DCMAKE_XCODE_ATTRIBUTE_SKIP_INSTALL=YES',
     `-DRHINE_VERSION=${version.version}`,
     `-DRHINE_MAC_BUILD_NUMBER=${number}`,
     `-DRHINE_MAC_TEAM=${team}`,
