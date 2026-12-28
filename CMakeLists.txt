@@ -1583,9 +1583,13 @@ if(WIN32 OR (APPLE AND NOT IOS) OR (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT O
                          PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 if(WIN32 OR APPLE OR (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT OHOS))
-    find_program(RHINE_QMLTESTRUNNER qmltestrunner HINTS "${Qt6_DIR}/../../../bin" NO_DEFAULT_PATH)
-    if(NOT RHINE_QMLTESTRUNNER AND TARGET Qt6::qmltestrunner)
+    if(TARGET Qt6::qmltestrunner)
         set(RHINE_QMLTESTRUNNER "$<TARGET_FILE:Qt6::qmltestrunner>")
+    else()
+        unset(RHINE_QMLTESTRUNNER CACHE)
+        find_program(RHINE_QMLTESTRUNNER NAMES qmltestrunner HINTS "${Qt6_DIR}/../../../bin"
+                                                                    "${Qt6_DIR}/../../../lib/qt6/bin"
+                     NO_DEFAULT_PATH)
     endif()
     if(NOT RHINE_QMLTESTRUNNER)
         message(FATAL_ERROR "Desktop UI tests require qmltestrunner in this Qt kit")
