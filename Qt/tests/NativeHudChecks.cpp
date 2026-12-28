@@ -14801,6 +14801,10 @@ static bool checkPortraitScrollToTop(const QString &root, Glyphs &glyphs, const 
     hud.draw(archiveFrame, width, time);
     hud.wheel(width * .5, 500., -600., std::nullopt, 600.);
     hud.draw(archiveFrame, width, time + .05);
+    if (!hud.railThumbRect(HudRail::Compact).isEmpty() || !hud.railThumbRect(HudRail::Discover).isEmpty()) {
+        qCritical() << "Portrait discovery must scroll without a scrollbar";
+        return false;
+    }
     if (!hud.scrollToTop()) {
         qCritical() << "Discover page scrollToTop should succeed when scrolled past top";
         return false;
@@ -15963,6 +15967,11 @@ bool runNativeHudChecks(const QString &root, Glyphs &glyphs) {
                     ok = false;
                 }
                 hud.wheel(viewport.center().x(), viewport.center().y(), 0, 0, 75.);
+                const auto thumb = hud.railThumbRect(HudRail::Discover);
+                if (thumb.isEmpty() || hud.railAt(thumb.center().x(), thumb.center().y()) != HudRail::Discover) {
+                    qCritical() << "Landscape discovery scrollbar missing or inactive";
+                    ok = false;
+                }
                 if (hud.discoverScroll != 75) {
                     qCritical() << "Discovery lost continuous trackpad distance";
                     ok = false;
@@ -17971,6 +17980,9 @@ bool checkHudScrollRails(const QString &root, Glyphs &glyphs, const QJsonObject 
         qInfo() << "HUD scroll rail check passed:" << name;
         return true;
     };
+    if (!run("portrait discovery scroll", checkPortraitScrollToTop(root, glyphs, content))) {
+        return false;
+    }
     if (!run("lyrics without rail", checkLyricsWithoutRail(root, glyphs, content))) {
         return false;
     }

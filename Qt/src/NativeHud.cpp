@@ -1651,7 +1651,8 @@ void NativeHud::drawMobile(double time, const QString &scope, double stageWidth)
     if (const auto scroll = m_responsive.settingsScroll()) {
         settingsScroll = *scroll;
     }
-    if (!compactSearchOpen() && !frame["viewer"].toBool()) {
+    // 竖屏发现页的卡片延伸至右侧，保留内容滑动，不叠加轨道。
+    if (modal != "discover" && !compactSearchOpen() && !frame["viewer"].toBool()) {
         const bool settings = compactSettingsOpen();
         const auto viewport = m_responsive.scrollViewport();
         const double unit = m_responsive.unit();
