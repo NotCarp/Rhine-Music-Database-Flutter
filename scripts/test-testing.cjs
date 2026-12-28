@@ -136,3 +136,38 @@ test('性能基准与失败次数按业务 ID 滚动保留最近二十次', (t) 
     assert.match(summary, /150 ns，历史中位数 120 ns/);
     assert.doesNotMatch(updateHistory([row], root), /执行失败/);
 });
+
+const { parseMatrix, validateMatrix, buildReport, renderHtml } = require('./testing/coverage.cjs');
+
+test('覆盖矩阵校验源码入口、测试映射、重复 ID 与状态一致性', (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rhine-coverage-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(root, 'Qt/src'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'Qt/src/Demo.cpp'), '');
+    const sample = [
+        '| 功能 ID | 产品模块 | 功能名称 | 生产代码入口 | 支持平台 | 正常路径 | 异常路径 | 边界条件 | 跨平台行为 | 自动化测试 ID | 验证证据 | 缺口 | 优先级 | 补齐阶段 |',
+        '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
+        '| `demo.core.works` | 示例 | 正常功能 | `Qt/src/Demo.cpp` | macOS, Windows | ✅ 正常 | 🟡 缺重试 | 🔴 缺边界 | macOS ✅ / Win 🔵 | `demo.unit.runs` | 通过 | 缺边界 | P0 | F2 |',
+        '| `demo.core.broken` | 示例 | 坏路径 | `Qt/src/Missing.cpp` | macOS | ✅ 假通过 | 🔴 无 | 🔴 无 | macOS ✅ | `demo.unit.failed` | 失败 | 无 | P1 | F2 |',
+    ].join('\n');
+    const features = parseMatrix(sample);
+    assert.equal(features.length, 2);
+    const validation = validateMatrix(features, {
+        root,
+        ctestRows: [
+            { id: 'demo.unit.runs', status: 'passed' },
+            { id: 'demo.unit.failed', status: 'failed' },
+            { id: 'demo.unit.unmapped', status: 'passed' },
+        ],
+        stages: [],
+        suites: [],
+        cmakeDeclared: { declared: new Set(), prefixes: [] },
+    });
+    assert.ok(validation.errors.some((msg) => msg.includes('生产代码入口不存在 Qt/src/Missing.cpp')));
+    assert.ok(validation.errors.some((msg) => msg.includes('关联 CTest 均未通过')));
+    assert.deepEqual(validation.unmappedCtestIds, ['demo.unit.unmapped']);
+    const report = buildReport(features, validation);
+    assert.equal(report.summary.totalFeatures, 2);
+    assert.equal(report.gapsByPriority.P0.length, 1);
+    assert.match(renderHtml(report), /RhineMusicPanel 全软件功能覆盖报告/);
+});
