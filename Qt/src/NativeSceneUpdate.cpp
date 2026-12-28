@@ -164,10 +164,19 @@ void NativeScene::update(double time, std::optional<Cinema> cinema, bool songDet
     }
     // 邻排以整片光晕提示切换集合，只在当前排抬起单张唱片。
     const bool neighbor = m_hover && archiveNeighbor(*m_hover).has_value();
-    if (neighbor) {
-        m_archiveHoverStrength = m_reduced ? 1. : std::min(1., m_archiveHoverStrength + seconds * 8.);
-    } else {
+    // 指针移出后只保留光源，标题和点击目标立即失效。直接跨排时先淡出旧排。
+    if (m_archiveGlowCell && !archiveNeighbor(*m_archiveGlowCell)) {
+        m_archiveGlowCell.reset();
         m_archiveHoverStrength = 0.;
+    }
+    if (neighbor && (m_reduced || !m_archiveGlowCell || m_archiveGlowCell->lane == m_hover->lane)) {
+        m_archiveGlowCell = m_hover;
+        m_archiveHoverStrength = m_reduced ? 1. : std::min(1., m_archiveHoverStrength + seconds / .15);
+    } else {
+        m_archiveHoverStrength = m_reduced ? 0. : std::max(0., m_archiveHoverStrength - seconds / .2);
+        if (m_archiveHoverStrength == 0.) {
+            m_archiveGlowCell = neighbor ? m_hover : std::nullopt;
+        }
     }
     const auto hoverCell =
         !cinema && m_hover && !neighbor ? std::optional{archiveStableCell(*m_hover)} : std::nullopt;

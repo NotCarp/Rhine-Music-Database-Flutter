@@ -353,6 +353,7 @@ class NativeScene {
     std::optional<double> m_freeze;
     std::optional<double> m_sceneFreeze;
     std::optional<Cell> m_hover;
+    std::optional<Cell> m_archiveGlowCell;
     double m_archiveHoverStrength = 0.;
     QHash<Cell, double> m_hoverLifts;
     std::optional<QPointF> m_pendingHover;

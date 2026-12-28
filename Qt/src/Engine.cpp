@@ -4630,6 +4630,7 @@ int Engine::selfTest() {
             qCritical() << "Missing visible archive neighbor" << direction << music.archiveColumns().size();
             return false;
         }
+        const auto glow = [&] { return probe.m_frame.value("archiveHoverLight").toArray().at(2).toDouble(); };
         const auto hasArrow = [&](const QString &path) {
             return std::any_of(probe.m_commands.cbegin(), probe.m_commands.cend(), [&](const auto &op) {
                 return op.toArray().at(1) == path;
@@ -4638,8 +4639,9 @@ int Engine::selfTest() {
         emit probe.host.preferenceChanged(ArchiveKeyboard::PreferenceKey, ArchiveKeyboard::VerticalCollectionsValue);
         probe.routeArchivePointer("pointermove", point);
         probe.step(2.22);
-        if (!hasArrow(direction > 0 ? "M -7 3 L 0 -4 L 7 3" : "M -7 -3 L 0 4 L 7 -3")) {
-            qCritical() << "Missing vertical archive arrow" << direction;
+        if (glow() <= 0. || glow() >= 1. ||
+            !hasArrow(direction > 0 ? "M -7 3 L 0 -4 L 7 3" : "M -7 -3 L 0 4 L 7 -3")) {
+            qCritical() << "Missing fade-in or vertical archive arrow" << direction << glow();
             return false;
         }
         emit probe.host.preferenceChanged(ArchiveKeyboard::PreferenceKey, ArchiveKeyboard::VerticalTracksValue);
@@ -4666,6 +4668,13 @@ int Engine::selfTest() {
         }
         probe.routeArchivePointer("pointerleave", point);
         probe.step(2.4);
+        if (probe.m_frame.contains("archiveHoverTitle") || glow() <= 0. || glow() >= 1.) {
+            qCritical() << "Archive glow did not fade out" << glow();
+            return false;
+        }
+        for (int i = 1; i <= 13; ++i) {
+            probe.step(2.4 + i / 60.);
+        }
         if (probe.m_frame.contains("archiveHoverLight") || probe.m_frame.contains("archiveHoverTitle")) {
             qCritical() << "Archive preview survived pointer leave";
             return false;
@@ -4679,7 +4688,7 @@ int Engine::selfTest() {
         }
         probe.routeArchivePointer("pointerdown", point);
         probe.routeArchivePointer("pointerup", point);
-        probe.step(2.45);
+        probe.step(2.65);
         if (music.archiveColumnPosition() != target || music.archiveTrackIndex() != 1 ||
             music.player.current != playing || probe.m_archiveOverview || probe.m_archiveSwipePlayback) {
             qCritical() << "Neighbor click failed" << point << direction << music.archiveColumnPosition()
@@ -4710,7 +4719,7 @@ int Engine::selfTest() {
             return false;
         }
         probe.scene.setMode("detail");
-        probe.step(2.5);
+        probe.step(2.7);
         emit probe.app->shortcuts.activated("archive-overview");
         if (!probe.m_archiveOverview || probe.scene.mode() != "archive" || music.player.current != playing) {
             qCritical() << "Global overview from detail failed" << probe.scene.mode() << probe.app->hud.frame["mode"];

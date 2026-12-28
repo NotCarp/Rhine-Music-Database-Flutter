@@ -908,6 +908,9 @@ void NativeScene::rebaseArchive() {
     if (m_hover) {
         move(*m_hover);
     }
+    if (m_archiveGlowCell) {
+        move(*m_archiveGlowCell);
+    }
     if (m_archiveIndexHover) {
         *m_archiveIndexHover -= shift.lane;
     }
