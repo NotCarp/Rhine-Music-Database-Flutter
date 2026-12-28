@@ -353,7 +353,7 @@ void NativeHud::onboardingAction(const QString &command) {
     } else if (command == "authorize" && !m_music->accountLoading && !m_host->authenticated()) {
 #ifndef USE_MUSICKIT_MOCK
         if (PlatformFeatures::musicAuthorization() == 2) {
-            PlatformFeatures::requestMusicAuthorization(m_host);
+            m_host->mediaControl("settings");
             return;
         }
 #endif

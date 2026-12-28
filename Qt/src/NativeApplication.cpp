@@ -339,13 +339,9 @@ void NativeApplication::initialize() {
         // 启动时只检测并标记更新，插件代码仍由用户在插件管理器中确认安装。
         m_host->checkPluginUpdates();
     }
-#if RHINE_MOBILE
-    // 移动端上滑关闭会直接收到 SIGKILL，aboutToQuit 不会触发；
-    // 仅在切歌与失活/退后台时落盘，避免周期定时器在静止时反复写盘。
-    connect(&music.player, &MusicPlayer::trackSelected, this, &NativeApplication::saveSession,
-            Qt::UniqueConnection);
-    connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
 #ifdef RHINE_MUSICKIT
+    // 切回前台时复查 Apple Music 授权、订阅状态与外部歌单变更（iOS 与 macOS 商店版共用）。
+    connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
         if (state == Qt::ApplicationActive && !music.uid.isEmpty()) {
             if (!m_host->authenticated()) {
                 music.logout();
@@ -354,7 +350,14 @@ void NativeApplication::initialize() {
                 music.refreshApplePlaylists(false);
             }
         }
+    });
 #endif
+#if RHINE_MOBILE
+    // 移动端上滑关闭会直接收到 SIGKILL，aboutToQuit 不会触发；
+    // 仅在切歌与失活/退后台时落盘，避免周期定时器在静止时反复写盘。
+    connect(&music.player, &MusicPlayer::trackSelected, this, &NativeApplication::saveSession,
+            Qt::UniqueConnection);
+    connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
         if (state == Qt::ApplicationInactive || state == Qt::ApplicationSuspended ||
             (music.isAppleMusic() && state == Qt::ApplicationHidden)) {
             saveSessionOnExit();

@@ -83,6 +83,14 @@ if(APPLE
    AND RHINE_PACKAGE_APP)
     find_program(RHINE_NPM_EXECUTABLE NAMES npm REQUIRED)
     get_filename_component(RHINE_QT_KIT "${Qt6_DIR}/../../.." ABSOLUTE)
+    if(RHINE_DISTRIBUTION STREQUAL "appstore")
+        add_custom_command(TARGET RhineMusicDatabase POST_BUILD
+            COMMAND "${RHINE_NPM_EXECUTABLE}" run package:cmake -- "$<TARGET_BUNDLE_DIR:RhineMusicDatabase>"
+                    "${RHINE_QT_KIT}" "$<CONFIG>" --appstore "${CMAKE_BINARY_DIR}"
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+            VERBATIM)
+        return()
+    endif()
     # 脚本、字体和场景数据改变时重新链接，确保 POST_BUILD 重新生成部署资源。
     file(
         GLOB_RECURSE

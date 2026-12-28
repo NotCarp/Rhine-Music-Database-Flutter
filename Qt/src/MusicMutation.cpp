@@ -94,6 +94,11 @@ bool MusicLibrary::canMutate(const QString &route) const {
 }
 
 bool MusicLibrary::canRemovePlaylistTrack(const QJsonObject &value) const {
+#if defined(Q_OS_MACOS) && defined(RHINE_MUSICKIT) && !defined(USE_MUSICKIT_MOCK)
+    if (isAppleMusic()) {
+        return false;
+    }
+#endif
     const auto id = value["id"].toString();
     if (value["kind"] != "playlist" || value["virtual"].toBool() || id.isEmpty() ||
         !canMutate("/playlist/tracks")) {
@@ -113,6 +118,11 @@ bool MusicLibrary::canRemovePlaylistTrack(const QJsonObject &value) const {
 }
 
 bool MusicLibrary::canEditPlaylist(const QJsonObject &value) const {
+#if defined(Q_OS_MACOS) && defined(RHINE_MUSICKIT) && !defined(USE_MUSICKIT_MOCK)
+    if (isAppleMusic()) {
+        return false;
+    }
+#endif
     if (isSiren()) {
         return collections && value["kind"] == "playlist" &&
                value["creatorID"].toString() == collections->creatorID();

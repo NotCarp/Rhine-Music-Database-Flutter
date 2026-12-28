@@ -1,4 +1,5 @@
 #include "AppBrand.h"
+#include "PlatformFeatures.h"
 #include "PluginPackage.h"
 #include "ResponsiveHudLayout.h"
 #include "GlassPlayerBar.h"
@@ -1463,7 +1464,7 @@ double ResponsiveHudLayout::qualityPage(ResponsiveHudCanvas &c, const QJsonObjec
         c.fill({0, panel, m_pageWidth, m_height - panel}, {.06, .10, .14, .57});
     }
     c.fill({22, panel, 349, 1}, glass ? c.line : c.ink);
-    c.text(m_quality.systemManaged ? "设置 → App → 音乐 → 音频质量" : "音质偏好", 22, panel + 20, 14,
+    c.text(m_quality.systemManaged ? PlatformFeatures::MusicQualityPath : "音质偏好", 22, panel + 20, 14,
            m_quality.systemManaged ? 240 : 140, "demibold");
     const auto provider = source["providerName"].toString();
     const double providerWidth = std::min(200., c.measure(provider, 10, "demibold"));

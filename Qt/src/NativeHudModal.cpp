@@ -1040,7 +1040,7 @@ void NativeHud::qualityPanel(double x, double y, double width) {
             return;
         }
         text("当前播放 · " + actual, left, y + 195, 18, "demibold");
-        text("设置 → App → 音乐 → 音频质量", left, y + 239, 15, "demibold");
+        text(PlatformFeatures::MusicQualityPath, left, y + 239, 15, "demibold");
         double top = y + 280;
         for (const auto &option : model.options) {
             rule(left, top, usable, 0.25);

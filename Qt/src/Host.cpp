@@ -550,12 +550,14 @@ Host::Host(QString path, bool test, QObject *parent, bool service, PlaybackConne
     if (offline || remote) {
         interval = 0;
     }
+#if !defined(RHINE_MUSICKIT) || defined(USE_MUSICKIT_MOCK)
     if (!offline && !remote) {
         platformMediaCommands([this](QString action) {
             QMetaObject::invokeMethod(
                 this, [this, action] { emit mediaAction(action); }, Qt::QueuedConnection);
         });
     }
+#endif
     connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this,
             [this] { emit invalidated(); });
     m_musicProviders->bind(this, {
@@ -1978,7 +1980,7 @@ void Host::mediaControl(QString action, double value) {
     emit mediaChanged();
 }
 void Host::mediaMetadata(QString title, QString artist, QString album, const QString &coverUrl) {
-#if defined(Q_OS_IOS) && defined(RHINE_MUSICKIT) && !defined(USE_MUSICKIT_MOCK)
+#if defined(RHINE_MUSICKIT) && !defined(USE_MUSICKIT_MOCK)
     // ApplicationMusicPlayer 自行维护锁屏信息，平台没有文件消费者。缓存命中时
     // refreshMediaCover 会在调用栈内完成 PNG 编码和落盘，整个分支都无需执行。
     Q_UNUSED(title);
@@ -2064,7 +2066,7 @@ QVariantMap Host::platformMediaReport() const {
 }
 
 void Host::pushMediaState() {
-#if !defined(Q_OS_IOS) || !defined(RHINE_MUSICKIT) || defined(USE_MUSICKIT_MOCK)
+#if !defined(RHINE_MUSICKIT) || defined(USE_MUSICKIT_MOCK)
     if (remote || offline) {
         return;
     }
@@ -2082,7 +2084,7 @@ QVariantMap Host::mediaState() const {
 #else
     auto state = audio ? audio->state() : QVariantMap();
 #endif
-#if !defined(Q_OS_IOS) || !defined(RHINE_MUSICKIT) || defined(USE_MUSICKIT_MOCK)
+#if !defined(RHINE_MUSICKIT) || defined(USE_MUSICKIT_MOCK)
     auto now = QDateTime::currentMSecsSinceEpoch();
     if (!offline && now - lastMediaUpdate >= 1000) {
         lastMediaUpdate = now;
@@ -2623,10 +2625,12 @@ void Host::shutdown() {
     }
 #endif
     coverFlights.clear();
+#if !defined(RHINE_MUSICKIT) || defined(USE_MUSICKIT_MOCK)
     if (!offline) {
         platformMediaCommands({});
         platformMediaInfo({}, {}, {}, {});
     }
+#endif
     audio.reset();
     m_audioCacheProxy.reset();
     m_audioCacheStore.reset();
