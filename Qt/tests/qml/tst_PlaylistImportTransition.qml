@@ -1,3 +1,4 @@
+// @rhine-test qt_playlist_import_transition_regression ui.playlist.animate_import | 歌单导入进出过渡与减少动态效果
 import QtQuick
 import QtTest
 import "../../qml"

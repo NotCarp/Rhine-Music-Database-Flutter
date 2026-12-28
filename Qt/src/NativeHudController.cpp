@@ -402,7 +402,6 @@ void NativeHud::openModal(QString kind, bool returning) {
         m_scene.pointer("pointerleave", 0, 0, 0);
     }
     rememberSettingsPage();
-    stopSettingsFlick();
     stopCompactFlick();
     if (shortcutSettingsVisible() && kind != "settings") {
         if (m_shortcutSettingsOpen) {
@@ -416,8 +415,14 @@ void NativeHud::openModal(QString kind, bool returning) {
     if (lyricsMode) {
         suspendLyricsControls();
     }
+    if (kind == "playlist-picker") {
+        m_pickerRowScroll.reset();
+    } else if (kind == "local") {
+        m_localRowScroll.reset();
+    }
     if (kind == "player") {
         // 仅唤起时定位当前音轨；后续绘制不抢回用户手动滚动的位置。
+        m_queueRowScroll.reset();
         queueOffset = std::max(0, m_music->player.queue.indexOf(m_music->player.current));
     }
     if (kind == "sleep-timer") {
@@ -521,7 +526,6 @@ void NativeHud::closeModal() {
         return;
     }
     rememberSettingsPage();
-    stopSettingsFlick();
     stopCompactFlick();
     if (modal == "plugin-install") {
         m_host->cancelPluginInstall();
@@ -567,8 +571,7 @@ void NativeHud::setQuery(QString value, bool submit) {
     if (playlistSearchActive && frame["mode"] == "detail" && m_music->current["kind"] == "playlist") {
         detailQuery = value;
         m_detailSearchCursor = -1;
-        trackOffset = 0;
-        albumScrollPx = 0;
+        resetTrackOffset();
         m_host->invalidate();
         return;
     }
@@ -1316,6 +1319,11 @@ void NativeHud::playerAction(const QStringList &parts) {
 
 /** 动作字符串保持原有输入协议，控制器直接更新原生音乐状态和场景。 */
 void NativeHud::action(QString value) {
+    if (modal == "login" && value == "login-notice:next") {
+        ++listOffset;
+        m_host->invalidate();
+        return;
+    }
     if (value == "detail:more") {
         m_songActionsExpanded = !m_songActionsExpanded;
         m_host->invalidate();
@@ -1350,7 +1358,6 @@ void NativeHud::action(QString value) {
             return;
         }
     }
-    stopSettingsFlick();
     stopCompactFlick();
 #if defined(Q_OS_ANDROID) || defined(Q_OS_HARMONY) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))
     if (value == QLatin1String("app-mode:lite")) {
@@ -1587,6 +1594,11 @@ void NativeHud::action(QString value) {
                                                                                  : commentsReturnTab;
         }
         commentsScroll = 0;
+        return;
+    }
+    if (value.startsWith("mobile:swipe-next:") || value.startsWith("mobile:swipe-remove:") ||
+        value.startsWith("mobile:swipe-busy:")) {
+        archiveSwipeAction(value);
         return;
     }
     if (m_responsive.compact() && value == "mobile:play-archive") {
@@ -1900,8 +1912,7 @@ void NativeHud::action(QString value) {
             if (tab != "comments") {
                 commentsReturnTab = tab;
             }
-            trackOffset = 0;
-            albumScrollPx = 0;
+            resetTrackOffset();
             bodyOffset = 0;
             tab = "comments";
             commentsTrackKey = CommentsController::trackKey(music.current);
@@ -1918,8 +1929,7 @@ void NativeHud::action(QString value) {
             playSurfaceSound(false);
         }
         commentsMode = false;
-        trackOffset = 0;
-        albumScrollPx = 0;
+        resetTrackOffset();
         bodyOffset = 0;
         tab = next;
         if (music.current.value("kind") == "song" && tab != "overview") {
@@ -2084,8 +2094,7 @@ void NativeHud::action(QString value) {
             query.clear();
             listOffset = 0;
             resetResultViews();
-            trackOffset = 0;
-            albumScrollPx = 0;
+            resetTrackOffset();
             music.switchProvider(provider);
             groupBy = MusicGrouping::normalize(groupBy, music.isLocal());
         }
@@ -2143,6 +2152,7 @@ void NativeHud::action(QString value) {
             music.showSource(1);
             closeModal();
         } else if (name == "prev" || name == "next") {
+            m_localRowScroll.reset();
             listOffset =
                 std::clamp(listOffset + (name == "prev" ? -4 : 4), 0, std::max(0, int(roots.size()) - 4));
         }
@@ -2694,7 +2704,6 @@ void NativeHud::key(QString value, bool command, bool fromGamepad) {
         m_host->invalidate();
         return;
     }
-    stopSettingsFlick();
     stopCompactFlick();
     if (shortcutSettingsVisible()) {
         if (value == "Escape") {
@@ -2951,7 +2960,10 @@ bool NativeHud::animating(double time) const {
     if (reduced) {
         return !motion.finished() || closing;
     }
-    if (m_settingsFlick) {
+    if (modal.isEmpty() && !frame["viewer"].toBool() &&
+        (m_music->favoritePending(m_music->player.current) ||
+         (frame["mode"] == "detail" && m_music->favoritePending(m_music->current)) ||
+         (frame["mode"] == "archive" && !m_music->pendingUnfavoriteRow().isEmpty()))) {
         return true;
     }
     if (m_responsive.compact() && (m_mobileTransition.active(time) || m_responsive.animating(time))) {

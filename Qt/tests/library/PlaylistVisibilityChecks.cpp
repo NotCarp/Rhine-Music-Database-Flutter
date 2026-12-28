@@ -323,10 +323,10 @@ void checkPlaylistHiding(const QString &root, Glyphs *glyphs, const QJsonObject 
             {"scopes", QJsonObject{{"local\nstale", staleRecords}}},
         };
         QSaveFile file(hiddenPath);
-        file.open(QIODevice::WriteOnly);
-        file.write(QJsonDocument(staleDocument).toJson());
-        if (!file.commit()) {
+        const auto bytes = QJsonDocument(staleDocument).toJson();
+        if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
             expect(false, ok, "Could not write stale hidden-playlist records");
+            return;
         }
         Rig stale(root, glyphs, content, "local", "stale");
         stale.music.lists[2] = QJsonArray{p2};
@@ -341,15 +341,13 @@ void checkPlaylistHiding(const QString &root, Glyphs *glyphs, const QJsonObject 
                "Restoring stale hidden records did not persist the cleaned scope");
     }
 
-    const QString malformedPath = hiddenPath + ".malformed";
     {
-        QSaveFile file(malformedPath);
-        file.open(QIODevice::WriteOnly);
-        file.write("{not json");
-        (void)file.commit();
-        QFile::remove(hiddenPath);
-        QFile::copy(malformedPath, hiddenPath);
-        QFile::remove(malformedPath);
+        QSaveFile file(hiddenPath);
+        const QByteArray malformed("{not json");
+        if (!file.open(QIODevice::WriteOnly) || file.write(malformed) != malformed.size() || !file.commit()) {
+            expect(false, ok, "Could not write malformed hidden-playlist fixture");
+            return;
+        }
     }
     {
         Rig invalid(root, glyphs, content, "local", "invalid");
@@ -585,11 +583,10 @@ int main(int argc, char **argv) {
         return 2;
     }
     QTemporaryDir storage;
-    if (!storage.isValid()) {
+    if (!storage.isValid() || !AppStorage::initializePortable(storage.path()).isEmpty()) {
         qCritical() << "Could not create temporary AppData storage";
         return 2;
     }
-    AppStorage::initializePortable(storage.path());
     ProviderRegistry::instance().load(root);
     bool ok = true;
     const auto content = fixtureContent(root);
