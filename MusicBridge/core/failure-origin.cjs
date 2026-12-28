@@ -4,7 +4,9 @@
 const LAYERS = Object.freeze(['upstream', 'plugin', 'provider', 'bridge', 'host', 'unknown']);
 const LAYER_SET = new Set(LAYERS);
 const REASON = /^[a-z.-]{1,80}$/;
-const origins = new WeakMap();
+// 通过全局 Symbol 共享 WeakMap，避免 esbuild 打包 worker 后与外部 SDK 模块各自持有独立 WeakMap。
+const ORIGINS_SYMBOL = Symbol.for('rhine.failureOrigins');
+const origins = globalThis[ORIGINS_SYMBOL] || (globalThis[ORIGINS_SYMBOL] = new WeakMap());
 
 const TRANSPORT_REASONS = new Map([
     ['ETIMEDOUT', 'network.timeout'],
@@ -54,9 +56,14 @@ function markFailure(error, layer, reason) {
 }
 
 function originOf(error) {
-    return error && (typeof error === 'object' || typeof error === 'function')
-        ? origins.get(error) || null
-        : null;
+    if (!error || (typeof error !== 'object' && typeof error !== 'function')) {
+        return null;
+    }
+    const entry = origins.get(error);
+    if (!entry || !validLayer(entry.layer) || !validReason(entry.reason)) {
+        return null;
+    }
+    return entry;
 }
 
 function transportReason(error) {
