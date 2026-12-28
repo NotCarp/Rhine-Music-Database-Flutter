@@ -402,6 +402,17 @@ jobs:
         if: runner.os == 'Linux'
         continue-on-error: true
         run: npm run check:contract-freeze
+      - name: Restore test timings and recent results
+        id: test-history
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: |
+            output/test-history/
+            output/qt-build/Testing/Temporary/CTestCostData.txt
+          key: test-history-v1-${{ matrix.artifact }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            test-history-v1-${{ matrix.artifact }}-
       - name: Test and verify distribution
         shell: bash
         run: |
@@ -412,6 +423,15 @@ jobs:
           else
             npm test
           fi
+      - name: Save timings including failed tests
+        if: always() && !cancelled() && steps.test-history.outputs.cache-primary-key != '' && hashFiles('output/test-results/ctest.json') != ''
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          key: ${{ steps.test-history.outputs.cache-primary-key }}
+          path: |
+            output/test-history/
+            output/qt-build/Testing/Temporary/CTestCostData.txt
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4

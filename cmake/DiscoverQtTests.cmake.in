@@ -1,7 +1,11 @@
 # 由 CTest 读取。使用旧式 add_test 签名，CTest 在这里不解析 CMake 目标名。
 set(program "$<TARGET_FILE:@target@>")
 if(NOT EXISTS "${program}")
-    message(FATAL_ERROR "Build @target@ before running CTest")
+    # 允许只构建其他目标后做定向检查；全量运行必须报告未构建的套件。
+    add_test("@prefix@_not_built" "${program}")
+    set_tests_properties("@prefix@_not_built" PROPERTIES
+        LABELS "id:@domain@.@feature@.not_built;module:@domain@;layer:@layer@;title:请先构建 @target@")
+    return()
 endif()
 execute_process(COMMAND "${program}" --list-cases OUTPUT_VARIABLE catalog
                 RESULT_VARIABLE result TIMEOUT 15 ENCODING UTF-8)

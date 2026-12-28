@@ -6,7 +6,7 @@ function discover(root = '.') {
     const tests = [];
     const hardware = [];
     for (const file of fs.readdirSync(path.join(root, 'scripts')).sort()) {
-        if (!/^test-.+\.cjs$/.test(file)) {
+        if (!/^(?:test-.+|.+-regression)\.cjs$/.test(file)) {
             continue;
         }
         const script = 'scripts/' + file;

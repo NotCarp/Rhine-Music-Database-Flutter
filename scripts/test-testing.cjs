@@ -81,10 +81,11 @@ test('自动发现新增 Node 文件，专用设备脚本单独列出', (t) => {
     fs.mkdirSync(path.join(root, 'scripts'));
     fs.mkdirSync(path.join(root, 'Qt/tests'), { recursive: true });
     fs.writeFileSync(path.join(root, 'scripts/test-future.cjs'), '');
+    fs.writeFileSync(path.join(root, 'scripts/provider-regression.cjs'), '');
     fs.writeFileSync(path.join(root, 'scripts/test-device.cjs'), '// @requires gpu\r\n');
     fs.writeFileSync(path.join(root, 'Qt/tests/sample.test.cjs'), '');
     assert.deepEqual(discover(root), {
-        tests: ['scripts/test-future.cjs', 'Qt/tests/sample.test.cjs'],
+        tests: ['scripts/provider-regression.cjs', 'scripts/test-future.cjs', 'Qt/tests/sample.test.cjs'],
         hardware: [{ script: 'scripts/test-device.cjs', requires: 'gpu' }],
     });
 });
@@ -107,4 +108,31 @@ test('单阶段失败后继续收集独立结果，最终门禁失败', (t) => {
         JSON.parse(fs.readFileSync(file)).map((item) => item.status),
         ['failed', 'passed'],
     );
+});
+
+const { updateHistory } = require('./testing/history.cjs');
+
+test('设备门禁区分可选与必须，基准丢失测量值时失败', () => {
+    const endpoint = { name: 'endpoint', requires: 'audio-output' };
+    const result = { name: 'endpoint', status: 'skipped', notes: [] };
+    assert.equal(reconcile([endpoint], [result])[0].status, 'skipped');
+    assert.equal(reconcile([endpoint], [result], ['audio-output'])[0].status, 'failed');
+    assert.equal(
+        reconcile([{ name: 'test', layer: 'benchmark' }], [{ name: 'test', status: 'passed' }])[0].status,
+        'failed',
+    );
+});
+
+test('性能基准与失败次数按业务 ID 滚动保留最近二十次', (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rhine-history-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const row = { id: 'demo.fft.sample', title: '频谱', seconds: 0.1, status: 'passed', nanoseconds: 120 };
+    updateHistory([{ ...row, status: 'failed' }], root);
+    for (let i = 0; i < 18; i++) {
+        updateHistory([row], root);
+    }
+    const summary = updateHistory([{ ...row, nanoseconds: 150 }], root);
+    assert.match(summary, /近 20 次执行失败 1 次/);
+    assert.match(summary, /150 ns，历史中位数 120 ns/);
+    assert.doesNotMatch(updateHistory([row], root), /执行失败/);
 });

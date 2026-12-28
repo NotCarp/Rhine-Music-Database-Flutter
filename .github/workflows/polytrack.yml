@@ -39,7 +39,7 @@ jobs:
           python-version: '3.12'
       - run: 'python -m pip install --require-hashes --only-binary=:all: -r rehearsal/requirements.txt'
       - name: Offline analysis tests
-        run: python scripts/testing/run-suite.py "排练室离线分析" python -m unittest discover -s rehearsal/tests -v
+        run: python scripts/testing/run-suite.py "排练室离线分析" --unittest rehearsal/tests
         env:
           POLYTRACK_OFFLINE: '1'
           PYTHONUTF8: '1'
@@ -65,7 +65,7 @@ jobs:
           path: ~/.cache/polytrack
           key: polytrack-models-${{ hashFiles('rehearsal/polytrack/pitch.py') }}
       - name: Model and isolated worker tests
-        run: python scripts/testing/run-suite.py "排练室模型与隔离进程" python -m unittest discover -s rehearsal/tests -v
+        run: python scripts/testing/run-suite.py "排练室模型与隔离进程" --unittest rehearsal/tests
         env:
           POLYTRACK_TEST_MODEL: '1'
       - uses: actions/upload-artifact@v4

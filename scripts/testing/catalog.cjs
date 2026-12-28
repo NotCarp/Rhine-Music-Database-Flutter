@@ -19,6 +19,8 @@ function readCatalog(directory = 'output/qt-build') {
         if (
             !/^[a-zA-Z0-9_]+$/.test(name) ||
             !id ||
+            !/^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/.test(id) ||
+            id.split('.')[0] !== field('module') ||
             !field('title') ||
             !field('module') ||
             !field('layer') ||
@@ -41,9 +43,34 @@ function readCatalog(directory = 'output/qt-build') {
     });
 }
 
+function markdown(tests) {
+    const lines = ['# Qt 自动化测试目录', '', '使用 `npm test -- --case <业务 ID>` 单独复现。'];
+    let current;
+    for (const test of tests.slice().sort((a, b) => a.id.localeCompare(b.id))) {
+        if (current !== test.module) {
+            current = test.module;
+            lines.push(
+                '',
+                '## ' + current,
+                '',
+                '| 保护的行为 | 业务 ID | 层级 | 设备要求 | Issue | CTest |',
+                '| --- | --- | --- | --- | --- | --- |',
+            );
+        }
+        const issue = test.issue ? '#' + test.issue : '';
+        const title = test.title.replaceAll('|', '\\|');
+        lines.push(
+            `| ${title} | \`${test.id}\` | ${test.layer} | ${test.requires ?? ''} | ${issue} | \`${test.name}\` |`,
+        );
+    }
+    return lines.join('\n') + '\n';
+}
+
 if (require.main === module) {
     const tests = readCatalog();
-    if (process.argv.includes('--json')) {
+    if (process.argv.includes('--markdown')) {
+        process.stdout.write(markdown(tests));
+    } else if (process.argv.includes('--json')) {
         console.log(JSON.stringify(tests, null, 2));
     } else {
         for (const test of tests) {
@@ -66,4 +93,4 @@ if (require.main === module) {
     }
 }
 
-module.exports = { readCatalog };
+module.exports = { readCatalog, markdown };

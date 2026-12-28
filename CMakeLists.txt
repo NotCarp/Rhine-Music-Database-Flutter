@@ -1198,6 +1198,9 @@ endif()
 rhine_add_test(qt_audio_playback_regression audio.playback.decode_stream integration
                "音频解码与播放"
                COMMAND RhineAudioPlaybackRegression)
+rhine_add_test(qt_audio_endpoint audio.output.consume_pcm integration
+               "默认音频设备实际消耗静音 PCM" REQUIRES audio-output
+               COMMAND RhineAudioPlaybackRegression --device)
 # 帧生成的纯逻辑（环境变量解析、能力快照、设置页三态、帧输入投递）不碰 GPU， 所以全平台都编、都跑：门控写错的后果是"该置灰的放开了"，只有用例拦得住。
 qt_add_executable(RhineFgCapabilityRegression Qt/tests/FgCapabilityChecks.cpp)
 target_include_directories(RhineFgCapabilityRegression PRIVATE Qt/src)
@@ -1391,7 +1394,7 @@ if(MSVC)
     target_compile_options(RhineAudioOutputRegression PRIVATE /utf-8)
 endif()
 rhine_add_test(qt_audio_output_regression audio.output.negotiate_format integration
-               "音频输出格式与信号处理"
+               "音频输出格式与信号处理" SERIAL
                COMMAND RhineAudioOutputRegression)
 if(WIN32)
     foreach(target RhinePlatformRegression RhineAudioStreamRegression RhineAudioOutputRegression)
@@ -1527,6 +1530,8 @@ set_tests_properties(qt_issue231_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATF
 
 qt_add_executable(RhineNativeHudRegression Qt/tests/NativeHudChecks.cpp
                   Qt/tests/plugins/AccountReloadChecks.cpp)
+# 每次启动均在初始化 Host 前建立独立 QTemporaryDir。
+set_property(TARGET RhineNativeHudRegression PROPERTY RHINE_TEST_ISOLATED TRUE)
 target_compile_definitions(RhineNativeHudRegression PRIVATE RHINE_HUD_REGRESSION_TEST_MAIN)
 target_link_libraries(RhineNativeHudRegression PRIVATE RhineCore)
 qt_add_resources(RhineNativeHudRegression "rhine_hud_test_animation" PREFIX "/animation"
@@ -1802,6 +1807,8 @@ target_link_libraries(RhineSpectrumRegression PRIVATE RhineCore)
 rhine_add_test(qt_spectrum_regression audio.spectrum.analyze_samples unit
                "音频频谱分析"
                COMMAND RhineSpectrumRegression)
+rhine_add_test(qt_spectrum_benchmark audio.spectrum.measure_fft benchmark
+               "固定双声道采样的 FFT 耗时" COMMAND RhineSpectrumRegression --benchmark)
 if(WIN32)
     # Explicit desktop integration probe; default CTest must never alter the user's desktop.
     qt_add_executable(RhineWallpaperProbe Qt/tests/WallpaperChecks.cpp Qt/src/DesktopWallpaper.cpp
