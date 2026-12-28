@@ -196,7 +196,12 @@ static bool checkLoginDeviceNotice(const QString &root) {
     auto longNotice = withNotice;
     longNotice["id"] = "long-notice";
     longNotice["strings"] = QJsonObject{{"deviceNotice", "提示1\n提示2\n提示3\n提示4\n提示5\n提示6\n提示7\n提示8"}};
+    auto stacked = withNotice;
+    stacked["id"] = "stacked-notice";
+    stacked["variants"] = QJsonArray{QJsonObject{{"id", "cn"}, {"label", "国内版"}}};
+    stacked["strings"] = QJsonObject{{"deviceNotice", "提示1\n提示2\n提示3\n提示4"}};
     ProviderRegistry::instance().load(root, {QJsonObject{{"manifest", withNotice}},
+                                             QJsonObject{{"manifest", stacked}},
                                              QJsonObject{{"manifest", withoutNotice}},
                                              QJsonObject{{"manifest", longNotice}}});
     engine.host.fixture = [](const QString &, const QJsonObject &) {
@@ -284,6 +289,31 @@ static bool checkLoginDeviceNotice(const QString &root) {
         if (last.isEmpty() || last.first() + 18 > status.first()) {
             qCritical() << "Last SMS notice line missing or overlaps status" << last << status;
             return false;
+        }
+    }
+
+    engine.host.preferenceChanged("text-scale", "130");
+    for (const auto &provider : {"stacked-notice", "long-notice"}) {
+        openProvider(provider, "qr", {960, 540}, "请扫码登录");
+        const auto last = findTexts("提示4");
+        const auto status = findTexts("请扫码登录");
+        const auto retry = loginHit(hud, "music:qr");
+        const auto skip = loginHit(hud, "close-modal", "本轮跳过账号验证");
+        if (last.isEmpty() || status.isEmpty() || retry.isEmpty() || skip.isEmpty() ||
+            last.first() + 23 > status.first() || status.first() + 26 > retry.top() ||
+            retry.bottom() >= skip.top()) {
+            qCritical() << "QR notice overlaps status or buttons" << provider << last << status
+                        << retry << skip;
+            return false;
+        }
+        if (music.provider == "long-notice") {
+            hud.action("login-notice:next");
+            stepTime += 0.1;
+            engine.step(stepTime);
+            if (findTexts("提示8").isEmpty() || !findTexts("提示1").isEmpty()) {
+                qCritical() << "QR notice did not advance" << allText();
+                return false;
+            }
         }
     }
     engine.host.preferenceChanged("text-scale", "100");

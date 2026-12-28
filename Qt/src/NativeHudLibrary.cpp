@@ -469,17 +469,18 @@ void NativeHud::loginPanel(double x, double y, double width) {
     const auto type = methodDescriptor["type"].toString();
     const auto notice = registry.text(music.provider, "deviceNotice");
     const double lineStep = 18. * textScale();
-    const auto drawDeviceNotice = [&](double noticeY, double availableHeight = 0.) {
+    double statusY = y + 600.;
+    const double skipY = y + 709.;
+    const auto drawDeviceNotice = [&](double noticeY, double bottom) {
         if (notice.isEmpty()) {
-            return 0;
+            return;
         }
         if (m_contentSink) {
             m_contentSink->text(notice);
-            return 1;
+            return;
         }
         auto lines = m_glyphs->wrap(notice, width - 106, 13);
-        const int capacity = availableHeight > 0 ? std::max(1, int(availableHeight / lineStep))
-                                                 : int(lines.size());
+        const int capacity = std::max(1, int((bottom - noticeY) / lineStep));
         int first = 0;
         if (lines.size() > capacity) {
             // 超长提示在固定区域内翻页，给状态和底部操作保留空间。
@@ -495,41 +496,37 @@ void NativeHud::loginPanel(double x, double y, double width) {
         for (int index = 0; index < count; ++index) {
             text(lines.at(first + index), x + 53, noticeY + index * lineStep, 13);
         }
-        return count;
+        statusY = std::max(statusY, noticeY + std::min(capacity, int(lines.size())) * lineStep + 10.);
     };
-    double statusY = y + 600.;
     if (type == "qr" || (type.isEmpty() && (music.loginMethod == "qr" || music.loginMethod == "wechat"))) {
         const double qrSize = stackedRows ? 220. : 240.;
         const double qrY = stackedRows ? y + 298. : y + 260.;
         const double noticeY = stackedRows ? y + 528. : y + 520.;
         image(music.qr, x + width / 2 - qrSize / 2., qrY, qrSize, qrSize);
-        drawDeviceNotice(noticeY);
+        // 状态行下方还要容纳 40 高的重试按钮和按钮间距。
+        drawDeviceNotice(noticeY, skipY - 85.);
+        const double retryY = statusY + std::max(26., 22. * textScale());
         if (music.canRegenerateLogin()) {
-            button("重新生成二维码", x + 53, y + 626, 260, 40, "music:qr", 15);
+            button("重新生成二维码", x + 53, retryY, 260, 40, "music:qr", 15);
         } else {
             const auto seconds = music.loginRetrySeconds();
             const auto label =
                 seconds > 0 ? "请等待 " + QString::number(seconds) + " 秒后重新生成" : "正在处理扫码登录…";
-            text(label, x + 53, y + 636, 15);
+            text(label, x + 53, retryY + 10, 15);
         }
     } else {
         if (m_contentSink) {
             m_contentSink->field("account", "手机号码（中国大陆）");
             m_contentSink->field("captcha", "短信验证码");
             m_contentSink->field("submit", "登录");
-            drawDeviceNotice(0);
         } else {
             text("手机号码（中国大陆）", x + 53, stackedRows ? y + 292 : y + 278, 14);
             text("短信验证码", x + 53, y + 391, 14);
             text("按 ENTER 登录", x + 53, y + 532, 12);
-            const double noticeY = y + 556.;
-            const int noticeLines = drawDeviceNotice(noticeY, 112.);
-            if (noticeLines > 0) {
-                statusY = std::max(statusY, noticeY + noticeLines * lineStep + 10.);
-            }
         }
+        drawDeviceNotice(y + 556., skipY - 41.);
     }
     limited(music.loginStatus, x + 53, statusY, 15, width - 106);
-    button("本轮跳过账号验证", x + 53, y + 709, 350, 45, "close-modal", 16);
+    button("本轮跳过账号验证", x + 53, skipY, 350, 45, "close-modal", 16);
     text("凭据仅保存至本机钥匙串，不读取官方 App 的登录信息。", x + 53, y + 785, 11);
 }
