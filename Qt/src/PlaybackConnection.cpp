@@ -10,7 +10,7 @@
 #include <QElapsedTimer>
 #include <QFileInfo>
 #include <QJsonDocument>
-#if !RHINE_MOBILE
+#if !RHINE_IN_PROCESS_PLAYBACK
 #include <QProcess>
 #endif
 #include <QThread>
@@ -23,7 +23,7 @@ static QJsonObject transportFailure(const char *reason) {
             {QStringLiteral("failureReason"), QString::fromLatin1(reason)}};
 }
 
-#if !RHINE_MOBILE
+#if !RHINE_IN_PROCESS_PLAYBACK
 namespace {
 constexpr int ServiceStartupTimeoutMs = 10000;
 
@@ -115,6 +115,7 @@ QString PlaybackConnection::endpoint() {
 #endif
 }
 
+#if !RHINE_IN_PROCESS_PLAYBACK
 QString PlaybackConnection::serviceExecutable() {
     const auto directory = QCoreApplication::applicationDirPath();
 #ifdef Q_OS_MACOS
@@ -126,6 +127,7 @@ QString PlaybackConnection::serviceExecutable() {
     return directory + "/RhinePlaybackService";
 #endif
 }
+#endif
 
 bool PlaybackConnection::connectToService(const QString &endpoint, int timeoutMs) {
     m_socket.abort();
