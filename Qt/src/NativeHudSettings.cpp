@@ -412,18 +412,9 @@ void NativeHud::paintSettingsCards(const SettingsCard::Model &model, const Setti
     const auto railTop = viewport.top() + 30;
     const auto railHeight = viewport.height() - 60;
     const auto track = QRectF(railX, railTop, 3, railHeight);
-    const auto rail = HudScroll::rail(track, layout.contentHeight, viewport.height(), settingsScroll);
-    if (rail.visible) {
-        registerRail(HudRail::Settings, rail.track, rail.thumb,
-                     HudScroll::maximum(layout.contentHeight, viewport.height()));
-    }
-    fill(track.x(), track.y(), track.width(), track.height(),
-         dark ? QJsonArray{1, 1, 1, 0.1} : QJsonArray{0, 0, 0, 0.1});
-    if (rail.visible) {
-        fill(rail.thumb.x(), rail.thumb.y(), rail.thumb.width(), rail.thumb.height(),
-             dark ? QJsonArray{1, 1, 1, 0.45} : QJsonArray{0, 0, 0, 0.4});
-    }
-    if (rail.visible || !model.desktop) {
+    const bool scrollable = drawRail(HudRail::Settings, track, layout.contentHeight - viewport.height(),
+                                     settingsScroll);
+    if (scrollable || !model.desktop) {
         button("↑", railX - 10, viewport.top(), 23, 25, "settings:scroll-up", 14);
         button("↓", railX - 10, viewport.bottom() - 25, 23, 25, "settings:scroll-down", 14);
     }
@@ -452,7 +443,7 @@ bool NativeHud::compactSettingsOpen() const {
 }
 
 bool NativeHud::stopSettingsFlick() {
-    return std::exchange(m_settingsFlick, std::nullopt).has_value();
+    return compactSettingsOpen() && stopCompactFlick();
 }
 
 void NativeHud::dragSettings(double stageDistance) {
@@ -472,24 +463,7 @@ bool NativeHud::flickSettings(double stageVelocity) {
     if (!compactSettingsOpen() || closing || reduced || shortcutSettingsVisible()) {
         return false;
     }
-    const double unit = m_responsive.unit();
-    m_settingsFlick = HudScroll::Flick::begin(settingsScroll, settingsScrollMaximum(),
-                                            stageVelocity / unit, lastTime);
-    return m_settingsFlick.has_value();
-}
-
-void NativeHud::advanceSettingsFlick(double time) {
-    if (!m_settingsFlick || reduced || closing) {
-        stopSettingsFlick();
-        return;
-    }
-    const auto &flick = *m_settingsFlick;
-    const double next = flick.sample(time);
-    const double maximum = settingsScrollMaximum();
-    settingsScroll = std::clamp(next, 0., maximum);
-    if (flick.finished(time, next, maximum)) {
-        stopSettingsFlick();
-    }
+    return m_responsive.startFlick(stageVelocity, {}, settingsScroll);
 }
 
 bool NativeHud::categorizedSettingsOpen() const {

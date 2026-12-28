@@ -74,8 +74,6 @@ struct Model {
     std::function<QString(QString)> image;
     QString emptyMessage;
     QString hint;
-    double scrollFraction = -1;
-    double scrollThumb = 0;
     // 连续滚动时行内容上移的小数像素；轨道仍沿用原来的比例语义。
     double rowShift = 0;
 };

@@ -455,7 +455,9 @@ void ResponsiveHudLayout::arrange(QJsonArray &commands, QJsonArray &hits, const 
                     c.field(entry.field, {20, y, 353, 50});
                     y += 62;
                 } else if (!entry.action.isEmpty()) {
-                    c.button({20, y, 353, 44}, entry.title, entry.action, entry.primary);
+                    if (y + 44. >= contentTop && y < c.interactionBottom()) {
+                        c.button({20, y, 353, 44}, entry.title, entry.action, entry.primary);
+                    }
                     y += 54;
                 } else if (!entry.image.isEmpty()) {
                     c.image(entry.image, {20, y, 180, 180});
@@ -895,6 +897,15 @@ double ResponsiveHudLayout::archiveScrollMaximum() const {
     return std::max(0., (m_archiveCount - 1) * ArchiveRowHeight);
 }
 
+QRectF ResponsiveHudLayout::scrollViewport() const {
+    if (m_archiveActive) {
+        const double bottom = m_fields.value("playerBounds").toObject().value("y").toDouble();
+        return {0., m_archiveListY, 393. * m_unit, std::max(0., bottom - m_archiveListY)};
+    }
+    const auto rect = m_fields.value(m_settings ? "settingsScroll" : "compactScrollRect").toObject();
+    return {rect["x"].toDouble(), rect["y"].toDouble(), rect["width"].toDouble(), rect["height"].toDouble()};
+}
+
 double ResponsiveHudLayout::scrollMaximum(const QString &discoverRail) const {
     if (!discoverRail.isEmpty()) {
         return m_discoverHorizontalMaximum.value(discoverRail);
@@ -966,32 +977,38 @@ bool ResponsiveHudLayout::stopFlick() {
     return true;
 }
 
-bool ResponsiveHudLayout::startFlick(double stageVelocity, const QString &discoverRail) {
-    if (!m_compact || m_reduced || (!m_archiveActive && !m_fields.contains("compactScrollRect"))) {
+bool ResponsiveHudLayout::startFlick(double stageVelocity, const QString &discoverRail,
+                                     std::optional<double> settingsOffset) {
+    const bool settings = settingsOffset.has_value();
+    if (!m_compact || m_reduced ||
+        (!settings && !m_archiveActive && !m_fields.contains("compactScrollRect"))) {
         return false;
     }
     m_scrollCurve.reset();
-    const double offset = scrollOffset(discoverRail);
-    const double maximum = scrollMaximum(discoverRail);
+    const double offset = settings ? *settingsOffset : scrollOffset(discoverRail);
+    const double maximum = settings ? m_settingsMaximum : scrollMaximum(discoverRail);
     if (const auto curve = HudScroll::Flick::begin(offset, maximum, stageVelocity / m_unit, m_time)) {
-        m_scrollFlick = ScrollFlick{*curve, discoverRail};
+        m_scrollFlick = ScrollFlick{*curve, discoverRail, settings};
         return true;
     }
     return false;
 }
 
-double ResponsiveHudLayout::advanceFlick() {
-    if (!m_scrollFlick || m_reduced) {
+double ResponsiveHudLayout::advanceFlick(double *settingsOffset) {
+    if (!m_scrollFlick || m_reduced || m_scrollFlick->settings != (settingsOffset != nullptr)) {
         stopFlick();
         return 0.;
     }
     const auto &flick = *m_scrollFlick;
-    const bool vertical = flick.discoverRail.isEmpty();
-    const double offset = scrollOffset(flick.discoverRail);
-    const double maximum = scrollMaximum(flick.discoverRail);
+    const bool vertical = !settingsOffset && flick.discoverRail.isEmpty();
+    const double offset = settingsOffset ? *settingsOffset : scrollOffset(flick.discoverRail);
+    const double maximum = settingsOffset ? m_settingsMaximum : scrollMaximum(flick.discoverRail);
     const double next = flick.curve.sample(m_time);
-    const double distance = std::clamp(next, 0., maximum) - offset;
-    if (distance != 0.) {
+    const double position = std::clamp(next, 0., maximum);
+    const double distance = position - offset;
+    if (settingsOffset) {
+        *settingsOffset = position;
+    } else if (distance != 0.) {
         scroll(distance * m_unit, flick.discoverRail);
     }
     if (flick.curve.finished(m_time, next, maximum)) {

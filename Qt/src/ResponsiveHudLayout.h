@@ -114,6 +114,9 @@ class ResponsiveHudLayout {
     }
     QRectF settingsViewport() const;
     QRectF searchArea() const;
+    QRectF scrollViewport() const;
+    double scrollMaximum(const QString &discoverRail = {}) const;
+    double scrollOffset(const QString &discoverRail = {}) const;
     double unit() const { return m_unit; }
     double touchHeight() const { return m_settingsTouchSize * m_unit; }
     double searchOffset() const { return m_scroll * m_unit; }
@@ -138,8 +141,9 @@ class ResponsiveHudLayout {
     QJsonObject state(QJsonObject source) const;
     bool scroll(double distance, const QString &discoverRail = {});
     bool stopFlick();
-    bool startFlick(double stageVelocity, const QString &discoverRail);
-    double advanceFlick();
+    bool startFlick(double stageVelocity, const QString &discoverRail,
+                    std::optional<double> settingsOffset = std::nullopt);
+    double advanceFlick(double *settingsOffset = nullptr);
     bool scrollToTop();
     bool nearEnd() const;
     bool animating(double time) const;
@@ -212,12 +216,11 @@ class ResponsiveHudLayout {
     double m_scroll = 0;
     double m_maximum = 0;
     double archiveScrollMaximum() const;
-    double scrollMaximum(const QString &discoverRail) const;
-    double scrollOffset(const QString &discoverRail) const;
     void scrollDiscoverRail(const QString &group, double designDistance);
     struct ScrollFlick {
         HudScroll::Flick curve;
         QString discoverRail;
+        bool settings = false;
     };
     std::optional<ScrollFlick> m_scrollFlick;
     QString m_scope;

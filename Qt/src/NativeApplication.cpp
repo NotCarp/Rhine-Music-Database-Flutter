@@ -560,6 +560,7 @@ void NativeApplication::pointer(QString type, double x, double y) {
             }
             if (m_railDrag != 0) {
                 m_hudPointerSequence = false;
+                hud.stopCompactFlick();
                 beginRailDrag(y);
                 m_dragging = false;
                 m_moved = false;

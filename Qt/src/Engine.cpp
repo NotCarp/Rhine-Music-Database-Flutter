@@ -2147,6 +2147,23 @@ void Engine::flickCompactScroll(double stageVelocity, QString discoverRail) {
     }
 }
 
+bool Engine::railPointer(QString type, double x, double y) {
+    if (type == "pointerdown") {
+        if (!app->hud.railAt(x, y)) {
+            return false;
+        }
+        flushPointer();
+        m_wheelPending = false;
+        m_wheelDistance = m_wheelRemainingDistance = 0.;
+        m_wheelDelta = m_wheelSteps = 0.;
+    } else if (!app->draggingRail()) {
+        return false;
+    }
+    app->pointer(type, x, y);
+    wakeCompactScroll();
+    return type != "pointerdown" || app->draggingRail();
+}
+
 void Engine::pointer(QString type, double x, double y) {
     if (type == "pointerdown") {
         stopCompactFlick();
@@ -2964,7 +2981,7 @@ void Engine::wheel(double x, double y, double delta, bool pixels) {
         // 单独保留连续舞台位移，避免触控板不足一行的输入被整数行索引吞掉。
         m_wheelDistance += -delta / (m_height / 1080.);
     } else {
-        // 列表按格立即推进一行，只有设置页和歌词需要平滑的连续距离。
+        // 资料库选曲保留离散步数，滚动视口统一消费后续平滑帧。
         m_wheelSteps += delta < 0 ? 1 : -1;
         // 这里的 15 是「一格滚轮 = 15 个步进单位」的距离换算，和上面的舞台像素除数无关。
         const auto distance = -delta / 15. * WHEEL_DISTANCE_PER_NOTCH;

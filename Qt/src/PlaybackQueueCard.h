@@ -19,9 +19,7 @@ struct Model {
     QString status;
     int currentIndex = -1;
     int offset = 0;
-    // 连续滚动的小数位移（0..rowHeight）与连续轨道比例；为 0/负值时沿用整数 offset。
     double rowShift = 0.;
-    double railFraction = -1.;
     bool playing = false;
     bool dark = false;
     bool glass = false;

@@ -928,26 +928,43 @@ void NativeHud::clearRails() {
     }
 }
 
-void NativeHud::registerRail(int id, const QRectF &track, const QRectF &thumb, double maximum,
-                             double rowHeight) {
-    if (id <= HudRail::None || id >= HudRail::Count) {
-        return;
-    }
+bool NativeHud::drawRail(HudRail::Id id, const QRectF &track, double maximum, double offset,
+                         double rowHeight, double unit) {
+    // 内容未满一屏时仍保留范围，向下滚动可请求下一页。
     auto &entry = m_rails[id];
-    if (track.isEmpty() || thumb.isEmpty() || maximum <= 0.) {
-        entry = HudRail::Entry{};
-        return;
-    }
-    entry.track = track;
-    entry.thumb = thumb;
-    entry.maximum = maximum;
+    entry.maximum = std::max(0., maximum);
     entry.rowHeight = rowHeight;
-    // 以当前实际绘制层为准：模态打开时仍会先绘制底层详情页，不能把这些轨道误标为模态层。
     entry.modal = m_drawingModal;
+    // 歌词保留滚动范围和行高，但不绘制轨道，也不占用右侧触摸区域。
+    if (id == HudRail::Lyrics || id == HudRail::LyricsPlain ||
+        (id == HudRail::Compact && lyricsMode && modal.isEmpty())) {
+        return false;
+    }
+    const auto rail = HudScroll::rail(track, track.height() + maximum, track.height(), offset,
+                                      30. * unit, 40. * unit);
+    if (!rail.visible || track.isEmpty()) {
+        return false;
+    }
+    auto color = frame["glassCase"].toBool() ? QJsonArray{1., 1., 1., 1.} : ink();
+    color[3] = .12;
+    fill(track.x(), track.y(), track.width(), track.height(), color);
+    color[3] = .48;
+    fill(rail.thumb.x(), rail.thumb.y(), rail.thumb.width(), rail.thumb.height(), color);
+
+    // 绘制在面板局部坐标内，命中使用舞台坐标。
+    const double dy = m_drawingModal && !m_responsive.compact() ? modalOffset() : 0.;
+    entry.track = track.translated(0., dy);
+    entry.thumb = rail.thumb.translated(0., dy);
     entry.valid = true;
+    return true;
 }
 
 int NativeHud::railAt(double x, double y) const {
+    if (closing || shortcutSettingsVisible() || (!m_responsive.compact() && !expandedPreference.isEmpty()) ||
+        (playerBounds && playerBounds->contains(x, y)) ||
+        (playerOverflowBounds && playerOverflowBounds->contains(x, y))) {
+        return HudRail::None;
+    }
     const bool modalLayer = !modal.isEmpty();
     for (int id = 1; id < HudRail::Count; ++id) {
         const auto &entry = m_rails[id];
@@ -973,105 +990,12 @@ void NativeHud::scrollRailTo(int id, double y) {
         return;
     }
     const auto &entry = m_rails[id];
-    if (!entry.valid || entry.track.isEmpty()) {
+    if (!entry.valid || entry.modal != !modal.isEmpty() || closing) {
         return;
     }
     const double fraction = std::clamp(
         (y - entry.track.top()) / std::max(1., entry.track.height() - entry.thumb.height()), 0., 1.);
-    const double target = fraction * entry.maximum;
-    const auto seekRows = [&](HudScroll::RowScroll &state, int &field, int &reachOut) {
-        if (entry.rowHeight <= 0. || entry.maximum <= 0.) {
-            return;
-        }
-        const int reach = int(std::lround(entry.maximum / entry.rowHeight));
-        reachOut = reach;
-        state.sync(field, entry.rowHeight, reach);
-        state.seek(target, reach, field);
-    };
-    switch (id) {
-    case HudRail::Queue: {
-        int ignored = 0;
-        seekRows(m_queueRowScroll, queueOffset, ignored);
-        break;
-    }
-    case HudRail::Comments:
-        scrollCommentsRailTo(y);
-        break;
-    case HudRail::Album:
-        scrollAlbumRailTo(y);
-        break;
-    case HudRail::Body:
-        scrollBodyRailTo(y);
-        break;
-    case HudRail::Card:
-    {
-        const int previous = trackOffset;
-        seekRows(m_cardRowScroll, trackOffset, m_cardScrollReach);
-        loadDetailAfterScroll(previous);
-        break;
-    }
-    case HudRail::Settings:
-        settingsScroll = std::clamp(target, 0., entry.maximum);
-        break;
-    case HudRail::DesktopLyrics:
-        desktopLyricsScroll = std::clamp(target, 0., entry.maximum);
-        break;
-    case HudRail::Saved:
-    {
-        const double previous = savedScroll;
-        savedScroll = std::clamp(target, 0., entry.maximum);
-        if (savedScroll > previous && savedScroll >= savedScrollMaximum() - 160. &&
-            !m_music->sourceLoading() && m_music->hasMore[musicCollection]) {
-            m_music->loadMoreSource(musicCollection);
-        }
-        break;
-    }
-    case HudRail::Search:
-    case HudRail::SearchSpotlight:
-    {
-        const bool compactSpotlight = id == HudRail::SearchSpotlight && compactSearchOpen();
-        const double previous = compactSpotlight ? m_responsive.searchOffset() : searchScroll;
-        if (compactSpotlight) {
-            m_responsive.setSearchOffset(target);
-            searchScroll = std::clamp(m_responsive.searchOffset(), 0., entry.maximum);
-        } else {
-            searchScroll = std::clamp(target, 0., entry.maximum);
-        }
-        if (searchScroll > previous) {
-            loadMoreSearchNearEnd();
-        }
-        break;
-    }
-    case HudRail::PluginMarket:
-        pluginMarketScroll = std::clamp(target, 0., entry.maximum);
-        break;
-    case HudRail::PluginInstalled:
-        pluginInstalledScroll = std::clamp(target, 0., entry.maximum);
-        break;
-    case HudRail::SongText:
-        m_songTextScroll = std::clamp(target, 0., entry.maximum);
-        break;
-    case HudRail::Picker: {
-        int ignored = 0;
-        seekRows(m_pickerRowScroll, listOffset, ignored);
-        break;
-    }
-    case HudRail::AudioCache: {
-        int ignored = 0;
-        seekRows(m_audioCacheRowScroll, audioCacheOffset, ignored);
-        break;
-    }
-    case HudRail::LyricsPlain: {
-        const int reach = m_lyricsPlainMaxOffset;
-        if (m_lyricsPlainRowHeight > 0. && reach > 0) {
-            m_lyricsPlainRowScroll.sync(m_lyricsPlainOffset, m_lyricsPlainRowHeight, reach);
-            m_lyricsPlainRowScroll.seek(target, reach, m_lyricsPlainOffset);
-        }
-        break;
-    }
-    default:
-        break;
-    }
+    scrollPanel(static_cast<HudRail::Id>(id), fraction * entry.maximum, ScrollMode::Absolute);
 }
 
 /** 每帧清空绘制与命中数组，再按原顺序生成；文字动画由原生曲线维护。 */
@@ -1079,16 +1003,6 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
                      double trailingInset) {
     // 轨道矩形每帧重建：只有当前真正绘制出来的面板才有命中区，否则上一个页面留下的
     // 旧矩形会把点击抢走（同专辑曲目/专辑信息都曾被残留的评论轨道吞掉）。
-    m_queueScrollRail = QRectF();
-    m_commentsScrollRail = QRectF();
-    m_cardScrollRail = QRectF();
-    m_albumScrollRail = QRectF();
-    m_bodyScrollRail = QRectF();
-    m_queueScrollThumb = QRectF();
-    m_commentsScrollThumb = QRectF();
-    m_cardScrollThumb = QRectF();
-    m_albumScrollThumb = QRectF();
-    m_bodyScrollThumb = QRectF();
     clearRails();
     m_drawingModal = false;
     if (modal == "saved" && musicCollection == 1 && !m_music->laneVisible(1) && m_music->laneVisible(2)) {
@@ -1098,7 +1012,6 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
         resetResultViews();
     }
     if (stageWidth != m_settingsStageWidth) {
-        stopSettingsFlick();
         stopCompactFlick();
     }
     const bool settingsLayoutChanged =
@@ -1292,14 +1205,14 @@ void NativeHud::draw(QJsonObject next, double stageWidth, double time, double wi
             updateSpotlightLayout(actualStageWidth, time);
         }
         if (!frame["viewer"].toBool()) {
-            continueCompactScroll(m_responsive.advanceFlick(), home);
+            const double movement = m_responsive.advanceFlick(compactSettingsOpen() ? &settingsScroll : nullptr);
+            continueCompactScroll(movement, home);
             reportArchiveScroll();
             if (modal == "player") {
                 playerPanel(0, 0, width);
             } else if (modal == "discover") {
                 discoverPanel(0, 0, width);
             } else if (modal == "settings" || modal == "tuning") {
-                advanceSettingsFlick(time);
                 prepareCompactSettings();
             } else if (modal == "quality") {
                 qualityPanel(0, 0, width);
@@ -1737,6 +1650,18 @@ void NativeHud::drawMobile(double time, const QString &scope, double stageWidth)
     }
     if (const auto scroll = m_responsive.settingsScroll()) {
         settingsScroll = *scroll;
+    }
+    if (!compactSearchOpen() && !frame["viewer"].toBool()) {
+        const bool settings = compactSettingsOpen();
+        const auto viewport = m_responsive.scrollViewport();
+        const double unit = m_responsive.unit();
+        if (viewport.height() > 8. * unit) {
+            const QRectF track(viewport.right() - 5. * unit, viewport.top() + 4. * unit,
+                               2. * unit, viewport.height() - 8. * unit);
+            drawRail(settings ? HudRail::Settings : HudRail::Compact, track,
+                     settings ? settingsScrollMaximum() : m_responsive.scrollMaximum(),
+                     settings ? settingsScroll : m_responsive.scrollOffset(), 0., unit);
+        }
     }
     QString pageKey = modal + ":" + frame["mode"].toString();
     if (modal == "quality" && m_qualityFromSettings) {

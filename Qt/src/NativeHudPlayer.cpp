@@ -228,43 +228,11 @@ void NativeHud::playerPanel(double x, double y, double width) {
     canvas.save = [this] { save(); };
     canvas.clip = [this](double left, double top, double w, double h) { clip(left, top, w, h); };
     canvas.restore = [this] { restore(); };
-    m_queueScrollRail = player.queue.size() > PlaybackQueueCard::VisibleRows
-                            ? PlaybackQueueCard::scrollRail(model)
-                            : QRectF();
-    m_queueScrollThumb = QRectF();
-    const double queueFraction =
-        queueReach > 0 ? std::clamp((queueOffset * 56. + queueShift) / (queueReach * 56.), 0., 1.) : 0.;
-    model.railFraction = queueReach > 0 ? queueFraction : -1.;
-    if (!m_queueScrollRail.isEmpty()) {
-        const int count = int(player.queue.size());
-        const double thumbHeight = std::clamp(
-            m_queueScrollRail.height() * PlaybackQueueCard::VisibleRows / double(count), 28., 40.);
-        const double travel = queueFraction;
-        m_queueScrollThumb =
-            QRectF(m_queueScrollRail.x(),
-                   m_queueScrollRail.top() + travel * (m_queueScrollRail.height() - thumbHeight),
-                   m_queueScrollRail.width(), thumbHeight);
-    }
     if (m_responsive.compact()) {
         m_responsive.setQueue(model);
         return;
     }
-    if (!m_queueScrollRail.isEmpty() && !m_queueScrollThumb.isEmpty() && queueReach > 0) {
-        registerRail(HudRail::Queue, m_queueScrollRail, m_queueScrollThumb, queueReach * 56., 56.);
-    }
     PlaybackQueueCard::paint(model, canvas);
-}
-
-void NativeHud::scrollQueueRailTo(double y) {
-    const int count = int(m_music->player.queue.size());
-    const int reach = PlaybackQueueCard::maximumOffset(count);
-    if (m_queueScrollRail.isEmpty() || count <= PlaybackQueueCard::VisibleRows || reach <= 0) {
-        return;
-    }
-    const double fraction =
-        std::clamp((y - m_queueScrollRail.top()) /
-                       std::max(1., m_queueScrollRail.height() - m_queueScrollThumb.height()),
-                   0., 1.);
-    queueOffset = std::clamp(int(std::lround(fraction * reach)), 0, reach);
-    m_queueRowScroll.reset();
+    drawRail(HudRail::Queue, PlaybackQueueCard::scrollRail(model), queueReach * 56.,
+             m_queueRowScroll.position, 56.);
 }

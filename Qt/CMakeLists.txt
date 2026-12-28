@@ -23,6 +23,10 @@ set_source_files_properties(qml/OnboardingHeroVisual.qml PROPERTIES QT_RESOURCE_
 set_source_files_properties(qml/PlaylistImportPage.qml PROPERTIES QT_RESOURCE_ALIAS PlaylistImportPage.qml)
 set_source_files_properties(qml/Overlay.qml PROPERTIES QT_RESOURCE_ALIAS Overlay.qml)
 set_source_files_properties(qml/ResultListInput.qml PROPERTIES QT_RESOURCE_ALIAS ResultListInput.qml)
+foreach(component IN ITEMS PanelFlickable PanelListView PanelScrollBar)
+    set_source_files_properties(qml/${component}.qml PROPERTIES QT_RESOURCE_ALIAS ${component}.qml)
+endforeach()
+set_source_files_properties(qml/ScrollRailInput.qml PROPERTIES QT_RESOURCE_ALIAS ScrollRailInput.qml)
 set_source_files_properties(qml/TouchInput.qml PROPERTIES QT_RESOURCE_ALIAS TouchInput.qml)
 set_source_files_properties(qml/LocalMusicDialogs.qml PROPERTIES QT_RESOURCE_ALIAS LocalMusicDialogs.qml)
 set_source_files_properties(qml/MvWindow.qml PROPERTIES QT_RESOURCE_ALIAS MvWindow.qml)
@@ -50,6 +54,10 @@ qt_add_qml_module(
     qml/Main.qml
     ${desktopVideoQml}
     ${RHINE_REHEARSAL_QML}
+    qml/PanelFlickable.qml
+    qml/PanelListView.qml
+    qml/PanelScrollBar.qml
+    qml/ScrollRailInput.qml
     qml/TouchInput.qml
     qml/ResultListInput.qml
     qml/LocalMusicDialogs.qml

@@ -192,6 +192,7 @@ class Engine : public QObject {
     Q_INVOKABLE void dragCompactScroll(double stageDistance, QString discoverRail);
     Q_INVOKABLE bool scrollToTop();
     Q_INVOKABLE void flickCompactScroll(double stageVelocity, QString discoverRail);
+    Q_INVOKABLE bool railPointer(QString type, double x, double y);
     Q_INVOKABLE void pointer(QString type, double x, double y);
     Q_INVOKABLE void hoverPlayerOverflow(bool inside, double x, double y);
     Q_INVOKABLE void wheel(double x, double y, double delta, bool pixels = false);

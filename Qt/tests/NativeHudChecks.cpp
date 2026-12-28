@@ -6358,7 +6358,8 @@ bool checkUntimedCantoneseHud(const QString &root, Glyphs &glyphs, const QJsonOb
     hud.wheel(compact ? width / 2 : width * .7,
               compact ? hud.state()["lyricsContentTop"].toDouble() + 40 : 560., -120, 1, 10000.);
     hud.draw(frame, width, 51.);
-    return visible("末句") && !visible("第一句") && !hasTimelineHit() &&
+    return hud.railThumbRect(HudRail::Lyrics).isEmpty() && hud.railThumbRect(HudRail::Compact).isEmpty() &&
+           visible("末句") && !visible("第一句") && !hasTimelineHit() &&
            music.player.lyrics.document() == document;
 }
 
@@ -16710,6 +16711,25 @@ bool checkHudScrollPrimitives() {
         qCritical() << "Rail thumb must cap at 40px" << railResult.thumb;
         return false;
     }
+    for (const int fps : {30, 60, 120}) {
+        const auto flick = Flick::begin(100., 2000., 1240., 0.);
+        if (!flick) {
+            return false;
+        }
+        double previous = 100.;
+        for (int tick = 1; tick <= fps; ++tick) {
+            const double next = flick->sample(double(tick) / fps);
+            if (next < previous || next > 348.0001) {
+                qCritical() << "Inertia reversed or overshot" << fps << tick;
+                return false;
+            }
+            previous = next;
+        }
+        if (!near(previous, 348.) || !flick->finished(1., previous, 2000.)) {
+            qCritical() << "Inertia changed with refresh rate" << fps << previous;
+            return false;
+        }
+    }
     Rail shortRail = HudScroll::rail(QRectF(10., 100., 3., 20.), 40., 20., 0., 30.);
     if (!shortRail.visible || !near(shortRail.thumb.height(), 20.)) {
         qCritical() << "Rail thumb must stay within short track" << shortRail.thumb;
@@ -17643,6 +17663,20 @@ bool checkHudScrollQueue(const QString &root, Glyphs &glyphs, const QJsonObject 
     app.hud.draw(frame, 1920., 60.);
     const double wheelX = 960.;
     const double wheelY = 500.;
+    const auto initial = app.hud.railThumbRect(HudRail::Queue);
+    app.hud.wheel(wheelX, wheelY, 0., 0, 50.);
+    app.hud.draw(frame, 1920., 60.1);
+    if (app.hud.railThumbRect(HudRail::Queue).top() <= initial.top()) {
+        qCritical() << "Queue lost sub-row movement";
+        return false;
+    }
+    app.hud.closeModal();
+    app.hud.openModal("player");
+    app.hud.draw(frame, 1920., 60.2);
+    if (app.hud.railThumbRect(HudRail::Queue) != initial) {
+        qCritical() << "Reopening the queue retained a partial row" << app.hud.queueOffset;
+        return false;
+    }
     app.hud.wheel(wheelX, wheelY, -1.);
     if (app.hud.queueOffset != 1) {
         qCritical() << "Queue angle-only wheel expected 1 row offset" << app.hud.queueOffset;
@@ -17677,6 +17711,67 @@ bool checkHudScrollQueue(const QString &root, Glyphs &glyphs, const QJsonObject 
     if (app.hud.queueOffset != 0) {
         qCritical() << "Queue wheel must clamp to zero" << app.hud.queueOffset;
         return false;
+    }
+    constexpr double portraitWidth = 500.;
+    app.hud.draw(frame, portraitWidth, 61.);
+    const auto start = app.hud.railThumbRect(HudRail::Compact);
+    if (start.isEmpty() || app.hud.railAt(start.center().x(), start.center().y()) != HudRail::Compact) {
+        qCritical() << "Portrait queue rail missing or blocked" << start;
+        return false;
+    }
+    app.hud.reduced = false;
+    app.hud.draw(frame, portraitWidth, 62.);
+    app.hud.dragCompactScroll(30., {});
+    if (!app.hud.flickCompactScroll(900., {})) {
+        qCritical() << "Portrait queue did not start inertia";
+        return false;
+    }
+    app.hud.draw(frame, portraitWidth, 62.08);
+    const auto coast = app.hud.railThumbRect(HudRail::Compact);
+    app.pointer("pointerdown", coast.center().x(), coast.center().y());
+    if (coast.top() <= start.top() || app.hud.stopCompactFlick()) {
+        qCritical() << "Portrait rail press failed to stop inertia";
+        return false;
+    }
+    app.pointer("pointermove", coast.center().x(), 1080.);
+    app.pointer("pointerup", coast.center().x(), 1080.);
+    app.hud.draw(frame, portraitWidth, 62.2);
+    if (app.hud.railThumbRect(HudRail::Compact).top() <= coast.top()) {
+        qCritical() << "Portrait rail drag failed to advance the queue";
+        return false;
+    }
+    app.hud.reduced = true;
+    app.music.provider = app.music.api.provider = "netease";
+    QJsonArray playlists;
+    for (int index = 0; index < 32; ++index) {
+        playlists.append(QJsonObject{{"id", QString::number(index)}, {"kind", "playlist"},
+                                     {"creatorID", "42"}, {"title", QString::number(index)}});
+    }
+    app.music.lists[2] = playlists;
+    app.hud.openModal("playlist-picker");
+    app.hud.draw(frame, 1920., 63.);
+    const auto picker = app.hud.railThumbRect(HudRail::Picker);
+    if (picker.isEmpty()) {
+        qCritical() << "Desktop picker has no rail";
+        return false;
+    }
+    app.hud.scrollRailTo(HudRail::Picker, 1080.);
+    if (app.hud.listOffset != 25) {
+        qCritical() << "Desktop picker could not reach the last row";
+        return false;
+    }
+    app.hud.draw(frame, portraitWidth, 64.);
+    if (!app.hud.railThumbRect(HudRail::Picker).isEmpty() || hasAction(app.hud.hits, "music:picker-next")) {
+        qCritical() << "Portrait picker retained desktop pagination";
+        return false;
+    }
+    if (app.music.canEditPlaylist(playlists.last().toObject())) {
+        app.hud.scrollRailTo(HudRail::Compact, 1080.);
+        app.hud.draw(frame, portraitWidth, 64.1);
+        if (!hasAction(app.hud.hits, "music:playlist-pick:31")) {
+            qCritical() << "Portrait picker failed to reach the final playlist";
+            return false;
+        }
     }
     return true;
 }
@@ -17832,6 +17927,41 @@ bool checkHudScrollPlugins(const QString &root, Glyphs &glyphs, const QJsonObjec
     return true;
 }
 
+bool checkLyricsWithoutRail(const QString &root, Glyphs &glyphs, const QJsonObject &content) {
+    Host host(root, true);
+    MusicLibrary music(&host, content);
+    music.current = song(1);
+    music.current["provider"] = "local";
+    music.player.current = music.current;
+    const auto text = QStringLiteral("第一句\n") + QStringLiteral("中间行\n").repeated(60) + QStringLiteral("末句");
+    music.player.lyrics.applyPlaybackSnapshot(
+        {{"document", QJsonObject{{"plainText", text}}}, {"status", "ready"}});
+    HudSceneActions scene;
+    scene.mode = [](QString) {};
+    const QJsonObject frame{{"mode", "detail"}, {"detail", 1}};
+    bool ok = true;
+    for (const double width : {1920., 500.}) {
+        NativeHud hud(&host, &glyphs, &music, scene);
+        hud.reduced = true;
+        hud.action("player:lyrics");
+        hud.draw(frame, width, 50.);
+        const auto hidden = [&] {
+            return hud.railThumbRect(HudRail::Lyrics).isEmpty() &&
+                   hud.railThumbRect(HudRail::LyricsPlain).isEmpty() &&
+                   hud.railThumbRect(HudRail::Compact).isEmpty();
+        };
+        const bool start = hidden() && hasHudText(hud, "第一句");
+        hud.wheel(width * .7, 560., -120., 1, 10000.);
+        hud.draw(frame, width, 51.);
+        if (!start || !hidden() || !hasHudText(hud, "末句") || hasHudText(hud, "第一句")) {
+            qCritical() << "Lyrics should scroll without a rail" << width << hidden()
+                        << hasHudText(hud, "末句") << hasHudText(hud, "第一句");
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 bool checkHudScrollRails(const QString &root, Glyphs &glyphs, const QJsonObject &content) {
     const auto run = [](const char *name, bool ok) {
         if (!ok) {
@@ -17841,6 +17971,9 @@ bool checkHudScrollRails(const QString &root, Glyphs &glyphs, const QJsonObject 
         qInfo() << "HUD scroll rail check passed:" << name;
         return true;
     };
+    if (!run("lyrics without rail", checkLyricsWithoutRail(root, glyphs, content))) {
+        return false;
+    }
     if (!run("primitives", checkHudScrollPrimitives())) {
         return false;
     }

@@ -291,13 +291,7 @@ class Painter {
             canvas.text(canvas.fit(model.emptyMessage, 22, contentRight - model.x - 100, "demibold"), titleX,
                         500, 22, "demibold", 0, ink);
         }
-        if (model.scrollFraction >= 0) {
-            const auto height = model.rowCount * model.rowHeight - 2;
-            const auto thumb = std::clamp(std::max(28.0, model.scrollThumb * height), 0.0, height);
-            const auto travel = std::clamp(model.scrollFraction, 0.0, 1.0) * (height - thumb);
-            canvas.fill(right - 8, model.rowsY, 2, height, withAlpha(line, 0.55));
-            canvas.fill(right - 8, model.rowsY + travel, 2, thumb, muted);
-        }
+
     }
 
     void sidebar() {

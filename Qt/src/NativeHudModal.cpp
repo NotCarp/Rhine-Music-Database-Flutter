@@ -518,6 +518,18 @@ void NativeHud::modalBody(double x, double y, double usable) {
         if (std::none_of(music.lists[2].begin(), music.lists[2].end(), canAdd)) {
             text("暂无可编辑的自建普通歌单，请先创建歌单。", x + 53, y + 320, 16);
         }
+        // 竖屏由外层连续列表裁剪，不嵌入桌面分页与轨道。
+        if (m_contentSink) {
+            for (const auto &entry : music.lists[2]) {
+                if (canAdd(entry)) {
+                    const auto value = entry.toObject();
+                    m_contentSink->action(value["title"].toString(),
+                                          "music:playlist-pick:" + value["id"].toString());
+                }
+            }
+            m_contentSink->text(music.status);
+            return;
+        }
         const int pickerMax = std::max(0, int(music.lists[2].size()) - 7);
         const double pickerShift = m_pickerRowScroll.sync(listOffset, 60., pickerMax);
         const QRectF pickerClip(x + 53, y + 290, usable - 106, 7 * 60.);
@@ -536,6 +548,8 @@ void NativeHud::modalBody(double x, double y, double usable) {
         }
         restore();
         HudScroll::clipHits(hits, pickerFirstHit, pickerClip);
+        drawRail(HudRail::Picker, {pickerClip.right() + 12, pickerClip.top(), 2, pickerClip.height()},
+                 pickerMax * 60., m_pickerRowScroll.position, 60.);
         button("↑ 上一页", x + usable - 330, y + 758, 120, 32, "music:picker-prev", 12);
         button("下一页 ↓", x + usable - 190, y + 758, 120, 32, "music:picker-next", 12);
         limited(music.status, x + 53, y + 775, 12, usable - 420);
@@ -706,24 +720,9 @@ void NativeHud::pluginsPanel(double x, double y, double width) {
         HudScroll::clipHits(hits, int(firstMarketHit), marketViewport);
     }
 
-    auto railTrack = ink();
-    railTrack[3] = 0.10;
-    auto railThumb = ink();
-    railThumb[3] = 0.45;
-    const auto marketRailTrack =
-        QRectF(marketRight - 8, marketViewport.top() + 8, 3, marketViewport.height() - 16);
-    const auto marketRail = HudScroll::rail(marketRailTrack, double(market.size()) * PluginMarketRowHeight,
-                                            marketViewport.height(), pluginMarketScroll, 30.);
-    if (marketRail.visible) {
-        registerRail(HudRail::PluginMarket, marketRail.track, marketRail.thumb,
-                     HudScroll::maximum(double(market.size()) * PluginMarketRowHeight, marketViewport.height()));
-    }
-    fill(marketRailTrack.x(), marketRailTrack.y(), marketRailTrack.width(), marketRailTrack.height(),
-         railTrack);
-    if (marketRail.visible) {
-        fill(marketRail.thumb.x(), marketRail.thumb.y(), marketRail.thumb.width(), marketRail.thumb.height(),
-             railThumb);
-    }
+    drawRail(HudRail::PluginMarket,
+             {marketRight - 8, marketViewport.top() + 8, 3, marketViewport.height() - 16},
+             market.size() * PluginMarketRowHeight - marketViewport.height(), pluginMarketScroll);
 
     const auto installedViewport =
         QRectF(installedLeft, y + PluginListTop, columnWidth - 18, PluginListBottom - PluginListTop);
@@ -780,22 +779,9 @@ void NativeHud::pluginsPanel(double x, double y, double width) {
         HudScroll::clipHits(hits, int(firstInstalledHit), installedViewport);
     }
 
-    const auto installedRailTrack =
-        QRectF(installedRight - 8, installedViewport.top() + 8, 3, installedViewport.height() - 16);
-    const auto installedRail =
-        HudScroll::rail(installedRailTrack, double(installed.size()) * PluginInstalledRowHeight,
-                        installedViewport.height(), pluginInstalledScroll, 30.);
-    if (installedRail.visible) {
-        registerRail(HudRail::PluginInstalled, installedRail.track, installedRail.thumb,
-                     HudScroll::maximum(double(installed.size()) * PluginInstalledRowHeight,
-                                        installedViewport.height()));
-    }
-    fill(installedRailTrack.x(), installedRailTrack.y(), installedRailTrack.width(),
-         installedRailTrack.height(), railTrack);
-    if (installedRail.visible) {
-        fill(installedRail.thumb.x(), installedRail.thumb.y(), installedRail.thumb.width(),
-             installedRail.thumb.height(), railThumb);
-    }
+    drawRail(HudRail::PluginInstalled,
+             {installedRight - 8, installedViewport.top() + 8, 3, installedViewport.height() - 16},
+             installed.size() * PluginInstalledRowHeight - installedViewport.height(), pluginInstalledScroll);
 
     QString footer = pluginManagerMessage;
     if (footer.isEmpty()) {

@@ -114,6 +114,8 @@ void NativeHud::audioCachePanel(double x, double y, double width) {
         return;
     }
     AudioCacheCard::paint(model, canvas);
+    drawRail(HudRail::AudioCache, {rowClip.right() + 12, rowClip.top(), 2, rowClip.height()},
+             cacheReach * 56., m_audioCacheRowScroll.position, 56.);
 }
 
 void NativeHud::applyAudioCacheAction(const QString &value) {
@@ -122,6 +124,7 @@ void NativeHud::applyAudioCacheAction(const QString &value) {
         settingsReturnScroll = settingsScroll;
         audioCacheSelected.clear();
         audioCacheMessage.clear();
+        m_audioCacheRowScroll.reset();
         audioCacheOffset = 0;
         openModal(QStringLiteral("audio-cache"));
         refreshAudioCache();

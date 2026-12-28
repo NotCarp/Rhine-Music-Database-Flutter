@@ -52,10 +52,13 @@ inline double clampOffset(double offset, double contentHeight, double viewportHe
 }
 
 /** 平滑帧只补距离时原样累加；只有角度步进时才退回到面板给定的行高。 */
+inline double movement(std::optional<double> distance, int steps, double stepPixels) {
+    return distance && std::isfinite(*distance) && *distance != 0. ? *distance : steps * stepPixels;
+}
+
 inline double applyWheel(double offset, double contentHeight, double viewportHeight,
                          std::optional<double> distance, int steps, double stepPixels) {
-    const auto movement = distance.has_value() && *distance != 0. ? *distance : steps * stepPixels;
-    return clampOffset(offset + movement, contentHeight, viewportHeight);
+    return clampOffset(offset + movement(distance, steps, stepPixels), contentHeight, viewportHeight);
 }
 
 /** 以像素为单位维护行列表的连续位置：外部仍读写整数行偏移，绘制时用 shift() 平移小数部分。
@@ -95,25 +98,11 @@ struct RowScroll {
             offset = field;
             position = offset * rowHeight;
         }
-        const double maxPixels = maxOffset * rowHeight;
-        position = std::clamp(position, 0., maxPixels);
-        offset = std::clamp(int(std::floor(position / rowHeight + 1e-7)), 0, maxOffset);
-        field = offset;
-        return shift();
+        return seek(position, maxOffset, field);
     }
 
     double scrollBy(double pixels, int maxOffset, int &field) {
-        if (!ready || rowHeight <= 0. || maxOffset <= 0) {
-            field = 0;
-            offset = 0;
-            position = 0.;
-            return 0.;
-        }
-        const double maxPixels = maxOffset * rowHeight;
-        position = std::clamp(position + pixels, 0., maxPixels);
-        offset = std::clamp(int(std::floor(position / rowHeight + 1e-7)), 0, maxOffset);
-        field = offset;
-        return shift();
+        return seek(position + pixels, maxOffset, field);
     }
 
     double seek(double target, int maxOffset, int &field) {
@@ -154,7 +143,7 @@ struct Rail {
 
 /** track 是固定轨道矩形；没有可滚动内容时不返回 thumb。 */
 inline Rail rail(const QRectF &track, double contentHeight, double viewportHeight, double offset,
-                 double minThumbHeight = 30.) {
+                 double minThumbHeight = 30., double maxThumbHeight = 40.) {
     Rail result;
     result.track = track;
     const auto range = maximum(contentHeight, viewportHeight);
@@ -162,10 +151,9 @@ inline Rail rail(const QRectF &track, double contentHeight, double viewportHeigh
         return result;
     }
     result.visible = true;
-    // 上限 40%：内容只比视口多一点时，纯比例算出来的滑块会占满整条轨道，
-    // 看起来像一根长线而不是滑块；压到 40% 各处观感一致。
-    const auto thumbHeight = std::clamp(track.height() * viewportHeight / contentHeight,
-                                        std::min(minThumbHeight, track.height()), 40.);
+    const double limit = std::min(track.height(), maxThumbHeight);
+    const double thumbHeight = std::clamp(track.height() * viewportHeight / contentHeight,
+                                          std::min(minThumbHeight, limit), limit);
     const auto thumbY = track.top() + std::clamp(offset / range, 0., 1.) * (track.height() - thumbHeight);
     result.thumb = QRectF(track.x(), thumbY, track.width(), thumbHeight);
     return result;
