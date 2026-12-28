@@ -776,6 +776,8 @@ target_link_libraries(
             Qt6::Concurrent
             Qt6::Multimedia)
 if(NOT RHINE_MOBILE_PLATFORM)
+    target_sources(RhineMusicDatabase PRIVATE Qt/src/MvController.cpp Qt/src/MvController.h
+                                              Qt/src/DesktopWallpaper.cpp Qt/src/DesktopWallpaper.h)
     if(WIN32 OR (APPLE AND NOT IOS) OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         find_package(Qt6 6.12 REQUIRED COMPONENTS Widgets)
         target_sources(RhineMusicDatabase PRIVATE Qt/src/DesktopTray.cpp Qt/src/DesktopTray.h)
