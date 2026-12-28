@@ -1633,14 +1633,19 @@ void NativeHud::archiveNeighborHint(double width) {
     const double h = std::max(46., bounds["height"].toDouble() + 20.);
     const double x = std::clamp(point.x() - w / 2, 12., width - w - 12.);
     const double y = point.y() > h + 34. ? point.y() - h - 22. : point.y() + 28.;
-    const bool previous = frame.value("archiveHoverOffset").toInt() > 0;
+    const int step = -frame.value("archiveHoverOffset").toInt();
+    const auto arrow = m_verticalCollections
+                           ? (step == ArchiveKeyboard::collectionStep(u"ArrowUp", true)
+                                  ? "M -7 3 L 0 -4 L 7 3" : "M -7 -3 L 0 4 L 7 -3")
+                           : (step == ArchiveKeyboard::collectionStep(u"ArrowLeft", false)
+                                  ? "M 3 -7 L -4 0 L 3 7" : "M -3 -7 L 4 0 L -3 7");
     save();
     translate(x, y);
     fillSurface({0, 0, w, h}, glassDesign() ? QJsonArray{.055, .09, .15, .94} : QJsonArray{.09, .13, .14, .94});
     text(title, 42. - bounds["x"].toDouble(), (h - bounds["height"].toDouble()) / 2 - bounds["y"].toDouble(),
          size, "demibold", 0., {1., 1., .98, 1.});
     translate(22., h / 2);
-    op({"path", previous ? "M -7 3 L 0 -4 L 7 3" : "M -7 -3 L 0 4 L 7 -3", 2.5,
+    op({"path", arrow, 2.5,
         glassDesign() ? QJsonArray{.53, .84, 1., 1.} : QJsonArray{1., .81, .42, 1.}});
     restore();
 }

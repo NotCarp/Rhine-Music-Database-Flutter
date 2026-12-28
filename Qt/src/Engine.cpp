@@ -4630,10 +4630,27 @@ int Engine::selfTest() {
             qCritical() << "Missing visible archive neighbor" << direction << music.archiveColumns().size();
             return false;
         }
+        const auto hasArrow = [&](const QString &path) {
+            return std::any_of(probe.m_commands.cbegin(), probe.m_commands.cend(), [&](const auto &op) {
+                return op.toArray().at(1) == path;
+            });
+        };
+        emit probe.host.preferenceChanged(ArchiveKeyboard::PreferenceKey, ArchiveKeyboard::VerticalCollectionsValue);
         probe.routeArchivePointer("pointermove", point);
-        for (int i = 1; i <= 10; ++i) {
+        probe.step(2.22);
+        if (!hasArrow(direction > 0 ? "M -7 3 L 0 -4 L 7 3" : "M -7 -3 L 0 4 L 7 -3")) {
+            qCritical() << "Missing vertical archive arrow" << direction;
+            return false;
+        }
+        emit probe.host.preferenceChanged(ArchiveKeyboard::PreferenceKey, ArchiveKeyboard::VerticalTracksValue);
+        for (int i = 2; i <= 10; ++i) {
             probe.step(2.2 + i / 60.);
         }
+        if (!hasArrow(direction > 0 ? "M -3 -7 L 4 0 L -3 7" : "M 3 -7 L -4 0 L 3 7")) {
+            qCritical() << "Missing horizontal archive arrow" << direction;
+            return false;
+        }
+        emit probe.host.preferenceChanged(ArchiveKeyboard::PreferenceKey, ArchiveKeyboard::VerticalCollectionsValue);
         const auto light = probe.m_frame.value("archiveHoverLight").toArray();
         if (light.size() != 3 || light.at(2).toDouble() < .99 || probe.m_frame["archiveHoverOffset"] != direction ||
             music.archiveColumnPosition() != start ||
