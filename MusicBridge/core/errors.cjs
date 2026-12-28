@@ -78,6 +78,7 @@ function safeDetails(source) {
 
 function errorBody(error, fallbackMessage = '插件请求失败', fallbackLayer = 'plugin') {
     const failure = error?.body && typeof error.body === 'object' ? error.body : {};
+    const safeFailure = safeDetails(failure);
     const safe = safeDetails(error);
     let code = 503;
     if (typeof failure.code === 'number') {
@@ -109,8 +110,14 @@ function errorBody(error, fallbackMessage = '插件请求失败', fallbackLayer 
         body.errorKey ||= 'network.interrupted';
     }
     const origin = originOf(error);
-    const suppliedReason = [safe.failureReason, safe.errorKey, safe.upstreamErrorKey]
-        .find((value) => validReason(value));
+    const suppliedReason = [
+        safe.failureReason,
+        safe.errorKey,
+        safe.upstreamErrorKey,
+        safeFailure.failureReason,
+        safeFailure.errorKey,
+        safeFailure.upstreamErrorKey,
+    ].find((value) => validReason(value));
     const reason = origin?.reason || suppliedReason || transportReason(error) || 'unknown';
     const layer = origin?.layer || (validLayer(fallbackLayer) ? fallbackLayer : 'unknown');
     body.failureLayer = layer;
