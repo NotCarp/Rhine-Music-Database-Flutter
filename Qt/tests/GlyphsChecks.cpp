@@ -472,8 +472,9 @@ int main(int argc, char **argv) {
             QPainter painter(&result);
             painter.setClipRect(24, 28, 420, 90);
             painter.scale(2., 2.);
+            // 命令流颜色使用 [0, 1] 归一化 RGBA；避免传入 0..255 触发 ExtendedRgb 越界。
             const QJsonArray row{QJsonArray{"text", QStringLiteral("资料库 Album"), 10.25, y, 14,
-                                           "regular", 0, QJsonArray{220, 170, 70, 1}}};
+                                           "regular", 0, QJsonArray{220. / 255., 170. / 255., 70. / 255., 1.}}};
             glyphs.commands(painter, row, {}, false, reuse);
             painter.end();
             return result;
@@ -499,8 +500,15 @@ int main(int argc, char **argv) {
         const auto firstRow = drawRow(20., true);
         const auto beforeScroll = glyphs.rasterCacheHits();
         const auto shiftedRow = drawRow(44., true);
-        check(firstRow != shiftedRow && glyphs.rasterCacheHits() > beforeScroll,
-              "moving archive labels reuse pixels across rows");
+        const bool scrollReused = firstRow != shiftedRow && glyphs.rasterCacheHits() > beforeScroll;
+        if (!scrollReused) {
+            qWarning() << "Scroll label cache check failed:"
+                       << "changed=" << (firstRow != shiftedRow)
+                       << "before=" << beforeScroll
+                       << "after=" << glyphs.rasterCacheHits()
+                       << "bytes=" << glyphs.rasterCacheBytes();
+        }
+        check(scrollReused, "moving archive labels reuse pixels across rows");
         check(shiftedRow == drawRow(44., false), "scroll labels preserve clip and ink at pixel boundaries");
         glyphs.clearRasterCache();
         check(glyphs.rasterCacheBytes() == 0, "scroll labels released with raster cache");
