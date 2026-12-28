@@ -1047,6 +1047,18 @@ rhine_add_test(qt_plugin_market_regression plugin.market.validate_installation c
                "解析市场数据与验证安装事务"
                COMMAND RhinePluginMarketRegression)
 
+qt_add_executable(RhineFailureDiagnosticsRegression
+                  Qt/tests/FailureDiagnosticsChecks.cpp
+                  Qt/src/MusicApi.cpp
+                  Qt/src/ProviderRegistry.cpp)
+target_include_directories(RhineFailureDiagnosticsRegression PRIVATE Qt/src)
+target_link_libraries(RhineFailureDiagnosticsRegression PRIVATE Qt6::Core Qt6::Gui Qt6::Multimedia)
+if(MSVC)
+    target_compile_options(RhineFailureDiagnosticsRegression PRIVATE /utf-8)
+endif()
+rhine_add_test(qt_failure_diagnostics_regression playback.diagnostics.preserve_failure_reason unit
+               "保留播放失败原因、发生层与遥测脱敏" ISSUE 266
+               COMMAND RhineFailureDiagnosticsRegression)
 if(RHINE_ENABLE_REHEARSAL)
     qt_add_executable(RhineRehearsalAudioRegression Qt/tests/RehearsalAudioChecks.cpp
                       Qt/src/RehearsalAudio.cpp Qt/src/RehearsalAudio.h)

@@ -23,7 +23,6 @@ if (args.length) {
     runCTest(python, args[1], 'output/qt-build', 'output/test-case', required);
     process.exit(0);
 }
-
 const { tests, hardware } = discover();
 const stages = [];
 function command(title, binary, ...args) {
