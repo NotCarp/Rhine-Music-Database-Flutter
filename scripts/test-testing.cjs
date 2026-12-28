@@ -29,8 +29,8 @@ test('新增测试自动执行，设备缺失只跳过声明了设备要求的�
     const root = configure(
         t,
         `
-rhine_add_test(new_case COMMAND "${node}" -e "process.exit(0)")
-rhine_add_test(device_case REQUIRES gpu COMMAND "${node}" -e "process.exit(77)")
+rhine_add_test(new_case demo.unit.runs unit "普通测试" COMMAND "${node}" -e "process.exit(0)")
+rhine_add_test(device_case demo.device.probes integration "设备探测" REQUIRES gpu COMMAND "${node}" -e "process.exit(77)")
 `,
     );
     const tests = readCatalog(root);
@@ -43,4 +43,33 @@ rhine_add_test(device_case REQUIRES gpu COMMAND "${node}" -e "process.exit(77)")
 
 test('空测试集不能通过发现阶段', (t) => {
     assert.throws(() => readCatalog(configure(t, '')), /未发现测试/);
+});
+
+const { select, reconcile, summarize } = require('./testing/ctest.cjs');
+test('精确复现拒绝未知名称，结果核对拒绝漏跑、重复与未授权跳过', () => {
+    const entry = { name: 'qt_sample', id: 'demo.test.runs', title: '示例', module: 'demo' };
+    assert.deepEqual(select([entry], entry.id), [entry]);
+    assert.throws(() => select([entry], '.*'), /唯一测试/);
+    const missing = reconcile([entry], []);
+    assert.equal(missing[0].status, 'missing');
+    assert.match(summarize(missing, 1), /npm test -- --case demo.test.runs/);
+    const skip = { name: entry.name, status: 'skipped', notes: [] };
+    assert.throws(() => reconcile([entry], [skip, skip]), /重复/);
+    assert.throws(() => reconcile([], [skip]), /计划外/);
+    assert.equal(reconcile([entry], [skip])[0].status, 'failed');
+    assert.equal(reconcile([{ ...entry, requires: 'gpu' }], [skip])[0].status, 'skipped');
+});
+
+test('重复业务 ID 在配置期失败', (t) => {
+    assert.throws(
+        () =>
+            configure(
+                t,
+                `
+rhine_add_test(first demo.test.runs unit "测试" COMMAND cmake -E true)
+rhine_add_test(second demo.test.runs unit "重复" COMMAND cmake -E true)
+`,
+            ),
+        /Duplicate test id/,
+    );
 });

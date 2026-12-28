@@ -412,6 +412,13 @@ jobs:
           else
             npm test
           fi
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.artifact }}
+          path: output/test-results/
+          if-no-files-found: warn
       - name: Build and verify Mac App Store distribution
         if: runner.os == 'macOS'
         shell: bash

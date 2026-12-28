@@ -10,11 +10,31 @@ function readCatalog(directory = 'output/qt-build') {
     if (!tests.length) {
         throw new Error('CTest 未发现测试，请检查构建配置');
     }
+    const seen = new Set();
     return tests.map(({ name, command, properties }) => {
         const props = Object.fromEntries(properties.map(({ name, value }) => [name, value]));
+        const field = (key) =>
+            props.LABELS?.find((label) => label.startsWith(key + ':'))?.slice(key.length + 1);
+        const id = field('id');
+        if (
+            !/^[a-zA-Z0-9_]+$/.test(name) ||
+            !id ||
+            !field('title') ||
+            !field('module') ||
+            !field('layer') ||
+            seen.has(id)
+        ) {
+            throw new Error('测试注册缺少元数据或 ID 冲突 ' + name);
+        }
+        seen.add(id);
         return {
             name,
-            labels: props.LABELS ?? [],
+            id,
+            title: field('title'),
+            module: field('module'),
+            layer: field('layer'),
+            requires: field('requires'),
+            issue: field('issue'),
             disabled: Boolean(props.DISABLED),
             built: Boolean(command?.length),
         };
@@ -28,7 +48,19 @@ if (require.main === module) {
     } else {
         for (const test of tests) {
             const status = [test.disabled && '已禁用', !test.built && '缺少程序'].filter(Boolean);
-            console.log([test.name, ...test.labels, ...status].join('  '));
+            console.log(
+                [
+                    test.id,
+                    test.title,
+                    test.layer,
+                    test.name,
+                    test.requires,
+                    test.issue && '#' + test.issue,
+                    ...status,
+                ]
+                    .filter(Boolean)
+                    .join('  '),
+            );
         }
         console.log('CTest 注册总数', tests.length);
     }

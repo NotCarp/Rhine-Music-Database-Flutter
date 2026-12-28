@@ -10,6 +10,16 @@ const bridgeRoot = path.join(resources, 'MusicBridge');
 const pluginRoot = path.join(bridgeRoot, 'local-plugins');
 // 统一使用 python3：多数发行版不再提供 python 命令。
 const python = process.env.PYTHON || (win ? 'python' : 'python3');
+const { runCTest } = require('./testing/ctest.cjs');
+const args = process.argv.slice(2);
+if (args.length) {
+    if (args.length !== 2 || args[0] !== '--case' || !args[1]) {
+        throw new Error('用法 npm test [-- --case <id>]');
+    }
+    runCTest(python, args[1], 'output/qt-build', 'output/test-case');
+    process.exit(0);
+}
+
 function run(command, args, env = {}) {
     const result = spawnSync(command, args, {
         stdio: 'inherit',
@@ -36,15 +46,7 @@ run(process.execPath, ['--test', 'scripts/test-plugin-registry.cjs']);
 run(process.execPath, ['--test', 'scripts/test-system-proxy.cjs']);
 run(process.execPath, ['--test', 'scripts/test-plugin-package.cjs']);
 
-// 所有平台运行当前配置注册的完整测试集。只有测试自己能判定运行时设备是否可用。
-run('ctest', [
-    '--test-dir',
-    'output/qt-build',
-    '--output-on-failure',
-    '--no-tests=error',
-    '--timeout',
-    '180',
-]);
+runCTest(python);
 if (win) {
     run(process.execPath, ['scripts/check-dxc-cache.cjs']);
 }

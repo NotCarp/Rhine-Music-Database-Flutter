@@ -1,12 +1,26 @@
-# 只为能在运行时探测设备的测试声明 REQUIRES。探测成功后的断言失败必须返回非 77。
-function(rhine_add_test name)
-    cmake_parse_arguments(PARSE_ARGV 1 test "" "REQUIRES" "COMMAND")
-    if(test_UNPARSED_ARGUMENTS OR test_KEYWORDS_MISSING_VALUES OR NOT test_COMMAND)
-        message(FATAL_ERROR "Invalid test registration: ${name}")
+# 保留原始 CTest 名供已有脚本调用。业务 ID、层级和描述与执行命令一同注册。
+function(rhine_add_test name id layer title)
+    cmake_parse_arguments(PARSE_ARGV 4 test "" "REQUIRES;ISSUE" "COMMAND")
+    if(test_UNPARSED_ARGUMENTS OR test_KEYWORDS_MISSING_VALUES OR NOT test_COMMAND
+       OR NOT id MATCHES "^[a-z][a-z0-9_]*[.][a-z][a-z0-9_]*[.][a-z][a-z0-9_]*$"
+       OR NOT layer MATCHES "^(unit|component|integration|ui|e2e)$" OR NOT title)
+        message(FATAL_ERROR "Invalid test registration: ${name} (${id})")
     endif()
+    get_property(ids GLOBAL PROPERTY RHINE_TEST_IDS)
+    if(id IN_LIST ids)
+        message(FATAL_ERROR "Duplicate test id: ${id}")
+    endif()
+    set_property(GLOBAL APPEND PROPERTY RHINE_TEST_IDS "${id}")
     add_test(NAME ${name} COMMAND ${test_COMMAND})
-    if(test_REQUIRES)
-        set_tests_properties(${name} PROPERTIES LABELS "requires:${test_REQUIRES}"
-                             SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+    string(REGEX MATCH "^[^.]+" domain "${id}")
+    set(labels "id:${id}" "module:${domain}" "layer:${layer}" "title:${title}")
+    if(test_ISSUE)
+        list(APPEND labels "issue:${test_ISSUE}")
     endif()
+    # 只有主动探测真实设备的测试才允许以 77 跳过。
+    if(test_REQUIRES)
+        list(APPEND labels "requires:${test_REQUIRES}")
+        set_tests_properties(${name} PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+    endif()
+    set_tests_properties(${name} PROPERTIES LABELS "${labels}")
 endfunction()
