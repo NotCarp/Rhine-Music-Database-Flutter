@@ -137,13 +137,20 @@ test('性能基准与失败次数按业务 ID 滚动保留最近二十次', (t) 
     assert.doesNotMatch(updateHistory([row], root), /执行失败/);
 });
 
-const { parseMatrix, validateMatrix, buildReport, renderHtml } = require('./testing/coverage.cjs');
+const {
+    parseMatrix,
+    validateMatrix,
+    findUncoveredCoreSources,
+    buildReport,
+    renderHtml,
+} = require('./testing/coverage.cjs');
 
-test('覆盖矩阵校验源码入口、测试映射、重复 ID 与状态一致性', (t) => {
+test('覆盖矩阵校验源码入口、测试映射、新增模块漂移与状态一致性', (t) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rhine-coverage-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     fs.mkdirSync(path.join(root, 'Qt/src'), { recursive: true });
     fs.writeFileSync(path.join(root, 'Qt/src/Demo.cpp'), '');
+    fs.writeFileSync(path.join(root, 'Qt/src/NewFeatureController.cpp'), '');
     const sample = [
         '| 功能 ID | 产品模块 | 功能名称 | 生产代码入口 | 支持平台 | 正常路径 | 异常路径 | 边界条件 | 跨平台行为 | 自动化测试 ID | 验证证据 | 缺口 | 优先级 | 补齐阶段 |',
         '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
@@ -152,6 +159,7 @@ test('覆盖矩阵校验源码入口、测试映射、重复 ID 与状态一致�
     ].join('\n');
     const features = parseMatrix(sample);
     assert.equal(features.length, 2);
+    assert.deepEqual(findUncoveredCoreSources(features, root), ['Qt/src/NewFeatureController.cpp']);
     const validation = validateMatrix(features, {
         root,
         ctestRows: [
@@ -166,6 +174,7 @@ test('覆盖矩阵校验源码入口、测试映射、重复 ID 与状态一致�
     assert.ok(validation.errors.some((msg) => msg.includes('生产代码入口不存在 Qt/src/Missing.cpp')));
     assert.ok(validation.errors.some((msg) => msg.includes('关联 CTest 均未通过')));
     assert.deepEqual(validation.unmappedCtestIds, ['demo.unit.unmapped']);
+    assert.deepEqual(validation.uncoveredCoreSources, ['Qt/src/NewFeatureController.cpp']);
     const report = buildReport(features, validation);
     assert.equal(report.summary.totalFeatures, 2);
     assert.equal(report.gapsByPriority.P0.length, 1);

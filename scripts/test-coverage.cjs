@@ -1,11 +1,18 @@
-// 校验全软件功能覆盖矩阵并生成覆盖审计报告。
+// 校验全软件功能覆盖矩阵并生成覆盖审计报告；矩阵文件仅保留在本地工作区时按需执行。
+const fs = require('node:fs');
 const path = require('node:path');
 const { generateCoverage } = require('./testing/coverage.cjs');
 
 process.chdir(path.resolve(__dirname, '..'));
 
+const matrixPath = path.resolve('docs/功能覆盖矩阵.md');
+if (!fs.existsSync(matrixPath)) {
+    console.log('跳过功能覆盖矩阵审计：本地工作区未提供 docs/功能覆盖矩阵.md');
+    process.exit(0);
+}
+
 const strict = process.argv.includes('--strict');
-const report = generateCoverage();
+const report = generateCoverage({ matrixPath });
 const s = report.summary;
 
 console.log('### 全软件功能覆盖审计');
@@ -32,6 +39,9 @@ if (report.warnings.length > 0) {
     }
     for (const id of report.unmappedCtestIds) {
         console.log('  - 未映射 CTest: ' + id);
+    }
+    for (const source of report.uncoveredCoreSources) {
+        console.log('  - 未追踪源码: ' + source);
     }
 }
 

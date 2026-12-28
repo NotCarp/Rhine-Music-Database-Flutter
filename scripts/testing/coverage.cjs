@@ -1,6 +1,7 @@
 // 解析全软件功能覆盖矩阵，核对源码入口与测试注册表的双向映射，并生成审计报告。
 const fs = require('node:fs');
 const path = require('node:path');
+const { readCatalog } = require('./catalog.cjs');
 
 const VALID_STATUSES = ['✅', '🟡', '🔵', '🔴', '⚪'];
 const VALID_PRIORITIES = new Set(['P0', 'P1', 'P2']);
@@ -251,12 +252,64 @@ function readJsonLinesIfExists(filePath) {
 }
 
 /**
+ * 扫描 Qt/src 下新增的核心控制器、服务与设置源码，检测未纳入覆盖矩阵追踪的模块漂移。
+ */
+function findUncoveredCoreSources(features, root) {
+    const srcDir = path.join(root, 'Qt/src');
+    if (!fs.existsSync(srcDir)) {
+        return [];
+    }
+    const tracked = new Set();
+    for (const feature of features) {
+        for (const source of feature.sources) {
+            tracked.add(source.replaceAll('\\', '/'));
+        }
+    }
+    const uncovered = [];
+    for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+        if (!entry.isFile()) {
+            continue;
+        }
+        if (!/(?:Controller|Service|Settings|Schema)\.cpp$/.test(entry.name)) {
+            continue;
+        }
+        const rel = 'Qt/src/' + entry.name;
+        if (!tracked.has(rel)) {
+            uncovered.push(rel);
+        }
+    }
+    return uncovered.sort();
+}
+
+/**
+ * 合并当前构建目录的实时 CTest 注册表与最近一次执行结果（ctest.json），避免旧快照掩盖新增用例。
+ */
+function loadEffectiveCtestRows(root, resultsDir) {
+    const executed = readJsonIfExists(path.join(resultsDir, 'ctest.json')) ?? [];
+    const executedById = new Map(executed.map((row) => [row.id, row]));
+    const buildDir = path.join(root, 'output/qt-build');
+    if (!fs.existsSync(path.join(buildDir, 'CTestTestfile.cmake'))) {
+        return executed;
+    }
+    try {
+        const liveCatalog = readCatalog(buildDir);
+        return liveCatalog.map((entry) => {
+            const previous = executedById.get(entry.id);
+            return previous ? { ...entry, ...previous } : { ...entry, status: 'unrun' };
+        });
+    } catch {
+        // 沙箱或未完整构建环境无法执行 ctest 时，回退使用已有 ctest.json 快照。
+        return executed;
+    }
+}
+
+/**
  * 校验覆盖矩阵完整性、源码路径有效性以及与测试注册表的双向映射。
  */
 function validateMatrix(features, options = {}) {
     const root = options.root || process.cwd();
     const resultsDir = options.resultsDir || path.join(root, 'output/test-results');
-    const ctestRows = options.ctestRows ?? readJsonIfExists(path.join(resultsDir, 'ctest.json')) ?? [];
+    const ctestRows = options.ctestRows ?? loadEffectiveCtestRows(root, resultsDir);
     const stages = options.stages ?? readJsonIfExists(path.join(resultsDir, 'stages.json')) ?? [];
     const suites = options.suites ?? readJsonLinesIfExists(path.join(resultsDir, 'suites.jsonl'));
     const cmakeDeclared = options.cmakeDeclared ?? readDeclaredCmakeTestIds(root);
@@ -354,10 +407,16 @@ function validateMatrix(features, options = {}) {
         warnings.push(`存在 ${unmappedCtestIds.length} 项未映射到覆盖矩阵的 CTest 用例`);
     }
 
+    const uncoveredCoreSources = options.checkSourceDrift === false ? [] : findUncoveredCoreSources(features, root);
+    if (uncoveredCoreSources.length > 0) {
+        warnings.push(`存在 ${uncoveredCoreSources.length} 个核心控制器/服务/设置源码未纳入覆盖矩阵`);
+    }
+
     return {
         errors,
         warnings,
         unmappedCtestIds,
+        uncoveredCoreSources,
         mappedCtestCount: mappedCtestIds.size,
         runtime: {
             ctestTotal: ctestRows.length,
@@ -476,6 +535,7 @@ function buildReport(features, validation) {
         platforms: Object.fromEntries(platforms),
         gapsByPriority,
         unmappedCtestIds: validation.unmappedCtestIds,
+        uncoveredCoreSources: validation.uncoveredCoreSources ?? [],
         errors: validation.errors,
         warnings: validation.warnings,
         features,
@@ -607,6 +667,7 @@ function generateCoverage(options = {}) {
 module.exports = {
     parseMatrix,
     validateMatrix,
+    findUncoveredCoreSources,
     buildReport,
     renderHtml,
     generateCoverage,
