@@ -522,6 +522,10 @@ static void registerNativeTypes() {
  * 离线测试与正式播放沿用同一入口，资源只从独立应用读取。
  */
 int main(int argc, char **argv) {
+#ifdef Q_OS_HARMONY
+    std::fprintf(stderr, "[rhine] main() entered\n");
+    std::fflush(stderr);
+#endif
 #ifdef Q_OS_WIN
     const bool taskbarSelfTest = std::any_of(argv + 1, argv + argc, [](const char *arg) {
         return std::strcmp(arg, "--taskbar-self-test") == 0;
@@ -609,6 +613,11 @@ int main(int argc, char **argv) {
     QApplication application(argc, argv);
 #else
     QGuiApplication application(argc, argv);
+#endif
+#ifdef Q_OS_HARMONY
+    std::fprintf(stderr, "[rhine] QGuiApplication created platform=%s\n",
+                 QGuiApplication::platformName().toUtf8().constData());
+    std::fflush(stderr);
 #endif
 #ifdef Q_OS_ANDROID
     configureAndroidAccessibility();

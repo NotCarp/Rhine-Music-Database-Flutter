@@ -38,7 +38,9 @@
       {
         "name": "QAbility",
         "srcEntry": "./ets/qability/QAbility.ets",
-        "launchType": "singleton",
+        // Qt OHOS 的 QAbilityStage.onAcceptWant() 负责返回 instanceKey，
+        // 官方模板使用 specified；改成 singleton 会绕过 Qt 的实例管理。
+        "launchType": "specified",
         "orientation": "auto_rotation_unspecified",
         "description": "$string:QAbility_desc",
         "icon": "$media:icon",

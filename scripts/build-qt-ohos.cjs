@@ -229,6 +229,8 @@ function buildQtBase() {
             '-DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=BOTH',
             '-DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH',
             '-DQT_BUILD_TOOLS_BY_DEFAULT=ON',
+            // 产物会在设备沙箱里加载，不能保留构建机绝对 RUNPATH。
+            '-DCMAKE_SKIP_RPATH=ON',
         ],
         { cwd: build, env },
     );
@@ -262,6 +264,8 @@ function buildModule(name) {
             '-DCMAKE_BUILD_TYPE=Release',
             '-DQT_BUILD_EXAMPLES=OFF',
             '-DQT_BUILD_TESTS=OFF',
+            // 产物会在设备沙箱里加载，不能保留构建机绝对 RUNPATH。
+            '-DCMAKE_SKIP_RPATH=ON',
         ],
         { env },
     );
