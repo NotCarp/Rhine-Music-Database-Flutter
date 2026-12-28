@@ -75,7 +75,10 @@ napi_value StartNode(napi_env env, napi_callback_info info) {
         napi_get_boolean(env, false, &result);
         return result;
     }
-    const size_t length = strlen("node") + 1 + strlen(script) + 1 + strlen(port) + 1 +
+    // HarmonyOS 应用沙箱禁止 V8 JIT 所需的 RWX 页，并可能以 SIGSYS 拒绝
+    // io_uring 系统调用。Node 24 接受 `--jitless`，libuv 通过
+    // UV_USE_IO_URING=0 关闭 io_uring；两者都要在宿主启动路径上设置。
+    const size_t length = strlen("node") + 1 + strlen("--jitless") + 1 + strlen(script) + 1 + strlen(port) + 1 +
                           strlen(token) + 1;
     char *buffer = static_cast<char *>(calloc(length + 1, 1));
     if (buffer == nullptr) {
@@ -83,10 +86,10 @@ napi_value StartNode(napi_env env, napi_callback_info info) {
         napi_get_boolean(env, false, &result);
         return result;
     }
-    char **argv = new char *[4];
-    const char *parts[4] = {"node", script, port, token};
+    char **argv = new char *[5];
+    const char *parts[5] = {"node", "--jitless", script, port, token};
     size_t offset = 0;
-    for (int index = 0; index < 4; ++index) {
+    for (int index = 0; index < 5; ++index) {
         const size_t partLength = strlen(parts[index]);
         memcpy(buffer + offset, parts[index], partLength);
         argv[index] = buffer + offset;
@@ -95,8 +98,9 @@ napi_value StartNode(napi_env env, napi_callback_info info) {
     if (chdir(cwd) != 0) {
         OH_LOG_WARN(LOG_APP, "[rhine-node] chdir failed: %{public}s", cwd);
     }
+    setenv("UV_USE_IO_URING", "0", 1);
     setenv("RHINE_NODE_IN_PROCESS", "1", 1);
-    auto *args = new StartArgs{buffer, argv, 4};
+    auto *args = new StartArgs{buffer, argv, 5};
     pthread_attr_t attributes;
     pthread_attr_init(&attributes);
     pthread_attr_setstacksize(&attributes, 8 * 1024 * 1024);
