@@ -233,6 +233,9 @@ function buildQtOhos(env) {
             '-DRHINE_VERSION=0.4.0',
             `-DOPENSSL_ROOT_DIR=${opensslPrefix}`,
             '-DOPENSSL_USE_STATIC_LIBS=TRUE',
+            // HarmonyOS 安装包会在设备沙箱中运行；绝对构建机 RUNPATH 不是有效
+            // 运行时搜索路径，且会让动态链接器忽略应用自身的库目录。
+            '-DCMAKE_SKIP_RPATH=ON',
         ],
         { env },
     );

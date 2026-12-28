@@ -134,11 +134,9 @@ test('OHOS entry routes FullMode before starting the Flutter surface', () => {
     assert.match(entry, /readPersistedMode\(/);
     assert.match(entry, /routeEntryToFullMode\(/);
     assert.match(entry, /onNewWant\(/);
-    assert.match(
-        entry,
-        /readPersistedMode\([\s\S]*redirectToFull = true;[\s\S]*super\.onCreate\(want, launchParam\);/,
-    );
-    assert.doesNotMatch(entry, /redirectedToFull\s*=\s*true;\s*return;/);
+    assert.match(entry, /onCreate\(want: Want, launchParam: AbilityConstant\.LaunchParam\)[\s\S]*super\.onCreate\(want, launchParam\);/);
+    assert.match(entry, /onWindowStageCreate\(windowStage: Window\.WindowStage\)[\s\S]*readPersistedMode\(/);
+    assert.doesNotMatch(entry, /onCreate[\s\S]*return;\s*\}\s*super\.onCreate/);
     assert.match(entry, /applyRotationPolicy\(/);
     assert.match(mode, /readPersistedMode\(/);
     assert.match(mode, /value === 'full'/);
@@ -147,7 +145,9 @@ test('OHOS entry routes FullMode before starting the Flutter surface', () => {
     assert.match(mode, /terminateSelf\(/);
     assert.match(mode, /setPreferredOrientation\(/);
     assert.match(module, /"orientation":\s*"auto_rotation_unspecified"/);
-    assert.match(module, /"launchType":\s*"singleton"/);
+    // Qt OHOS QAbilityStage.onAcceptWant() 自己管理 instanceKey，官方模板
+    // 使用 specified；singleton 会绕过这层实例协商。
+    assert.match(module, /"launchType":\s*"specified"/);
     assert.match(module, /"removeMissionAfterTerminate":\s*true/);
     assert.match(platformPlugin, /terminateSelf\(/);
     assert.match(
