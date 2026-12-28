@@ -885,6 +885,12 @@ FocusScope {
                     name: "submit"
                     label: "登录"
                 }
+                Copy {
+                    visible: !!(body.loginData.deviceNotice || "")
+                    text: body.loginData.deviceNotice || ""
+                    color: tokens.textSecondary
+                    font.pixelSize: 13 * root.scaleText
+                }
             }
 
             Copy {
