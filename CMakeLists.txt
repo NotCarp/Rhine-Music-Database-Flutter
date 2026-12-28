@@ -1774,9 +1774,29 @@ target_link_libraries(RhineSleepTimerRegression PRIVATE RhineCore)
 if(MSVC)
     target_compile_options(RhineSleepTimerRegression PRIVATE /utf-8)
 endif()
-rhine_add_test(qt_sleep_timer_regression playback.timer.pause_at_deadline unit
-               "睡眠定时与曲终暂停"
-               COMMAND RhineSleepTimerRegression)
+rhine_discover_qt_tests(RhineSleepTimerRegression qt_sleep_timer_regression playback timer unit)
+
+qt_add_executable(RhineSettingsSchemaRegression Qt/tests/settings/SettingsSchemaChecks.cpp)
+target_include_directories(RhineSettingsSchemaRegression PRIVATE Qt/src)
+target_link_libraries(RhineSettingsSchemaRegression PRIVATE RhineCore)
+if(MSVC)
+    target_compile_options(RhineSettingsSchemaRegression PRIVATE /utf-8)
+endif()
+rhine_discover_qt_tests(RhineSettingsSchemaRegression qt_settings_schema_regression settings schema unit)
+
+if(APPLE OR WIN32)
+    qt_add_executable(
+        RhineDesktopLyricsSettingsRegression
+        Qt/tests/lyrics/DesktopLyricsSettingsChecks.cpp
+        Qt/src/DesktopLyricsSettings.cpp
+        Qt/src/DesktopLyricsSettings.h)
+    target_include_directories(RhineDesktopLyricsSettingsRegression PRIVATE Qt/src)
+    target_link_libraries(RhineDesktopLyricsSettingsRegression PRIVATE RhineCore)
+    if(MSVC)
+        target_compile_options(RhineDesktopLyricsSettingsRegression PRIVATE /utf-8)
+    endif()
+    rhine_discover_qt_tests(RhineDesktopLyricsSettingsRegression qt_desktop_lyrics_settings_regression lyrics desktop unit)
+endif()
 
 qt_add_executable(RhineArchiveDoubleClickRegression Qt/tests/ArchiveDoubleClickChecks.cpp)
 target_include_directories(RhineArchiveDoubleClickRegression PRIVATE Qt/src)

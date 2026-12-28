@@ -547,7 +547,8 @@ QString nearestStep(const QVector<int> &steps, int value) {
     }
     auto nearest = steps.first();
     for (const auto step : steps) {
-        if (std::abs(step - value) < std::abs(nearest - value)) {
+        // 提升为 qint64 再做差值，避免极端整数（如 INT_MIN）相减时发生有符号整数溢出。
+        if (std::abs(qint64(step) - qint64(value)) < std::abs(qint64(nearest) - qint64(value))) {
             nearest = step;
         }
     }
