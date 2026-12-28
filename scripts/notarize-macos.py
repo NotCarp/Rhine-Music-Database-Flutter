@@ -95,8 +95,20 @@ def archive(app, destination):
     run("ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", app, destination)
 
 
-def submit(work, profile):
-    credentials = ["--keychain-profile", profile]
+def notary_credentials(profile=None):
+    key_path = os.getenv("RHINE_NOTARY_KEY_PATH")
+    key_id = os.getenv("RHINE_NOTARY_KEY_ID")
+    issuer = os.getenv("RHINE_NOTARY_ISSUER_ID")
+    api_fields = (key_path, key_id, issuer)
+    if any(api_fields):
+        if not all(api_fields):
+            sys.exit("API Key 公证需同时设置 RHINE_NOTARY_KEY_PATH、RHINE_NOTARY_KEY_ID 和 RHINE_NOTARY_ISSUER_ID")
+        return ["--key", key_path, "--key-id", key_id, "--issuer", issuer]
+    return ["--keychain-profile", profile or os.getenv("RHINE_NOTARY_PROFILE", "notary-profile")]
+
+
+def submit(work, profile=None):
+    credentials = notary_credentials(profile)
     report = work / "submission.json"
     with report.open("w") as stream:
         result = subprocess.run(

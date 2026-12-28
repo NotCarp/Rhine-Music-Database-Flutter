@@ -1,6 +1,7 @@
 """离线验证 macOS 发布流程，不调用钥匙串或 Apple 服务。"""
 
 import json
+import os
 import runpy
 import subprocess
 import tempfile
@@ -12,6 +13,33 @@ release = runpy.run_path(str(Path(__file__).with_name("notarize-macos.py")))
 
 
 class NotarizationTests(unittest.TestCase):
+    def test_credentials_mode(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(
+                release["notary_credentials"]("test-profile"),
+                ["--keychain-profile", "test-profile"],
+            )
+        api_env = {
+            "RHINE_NOTARY_KEY_PATH": "/tmp/AuthKey.p8",
+            "RHINE_NOTARY_KEY_ID": "KEY1234567",
+            "RHINE_NOTARY_ISSUER_ID": "00000000-0000-0000-0000-000000000000",
+        }
+        with patch.dict(os.environ, api_env, clear=True):
+            self.assertEqual(
+                release["notary_credentials"]("test-profile"),
+                [
+                    "--key",
+                    "/tmp/AuthKey.p8",
+                    "--key-id",
+                    "KEY1234567",
+                    "--issuer",
+                    "00000000-0000-0000-0000-000000000000",
+                ],
+            )
+        with patch.dict(os.environ, {"RHINE_NOTARY_KEY_ID": "KEY1234567"}, clear=True):
+            with self.assertRaises(SystemExit):
+                release["notary_credentials"]("test-profile")
+
     def test_submission_status(self):
         for status in ("Accepted", "Invalid", "In Progress"):
             with self.subTest(status=status), tempfile.TemporaryDirectory() as directory:
