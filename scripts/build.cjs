@@ -1422,7 +1422,11 @@ if (process.argv[2] === '--resources-only') {
     console.log('Resources prepared');
 } else if (process.argv[2] === '--cmake-package') {
     // Qt Creator 的链接产物原地打包，不再次启动 CMake 或覆盖其他构建目录。
-    const [, , , bundle, qt, config] = process.argv;
+    // Xcode Archive 会把待归档应用输出到 TARGET_BUILD_DIR/WRAPPER_NAME，优先取该路径。
+    const [, , , argBundle, qt, config] = process.argv;
+    const bundle = (process.env.TARGET_BUILD_DIR && process.env.WRAPPER_NAME)
+        ? path.join(process.env.TARGET_BUILD_DIR, process.env.WRAPPER_NAME)
+        : argBundle;
     if (!mac || !bundle || !qt || !config) {
         throw new Error('CMake packaging requires a macOS bundle, Qt kit and build configuration');
     }
