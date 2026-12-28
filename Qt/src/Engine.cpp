@@ -4585,15 +4585,13 @@ int Engine::selfTest() {
     }
     ok &= held;
 
-    const auto checkArchiveNeighbor = [&](bool glass, int direction) {
+    const auto checkArchiveNeighbor = [&](bool glass, bool dark, int direction) {
         Engine probe(root(), true);
         auto &music = probe.app->music;
         probe.resize(1920, 1080);
         probe.app->hud.modal.clear();
-        probe.app->hud.dark = glass;
-        probe.scene.theme(glass);
-        probe.scene.setGlassCase(glass);
-        probe.scene.review("archive");
+        probe.app->hud.dark = dark;
+        probe.scene.review(glass ? "archive-glass" : dark ? "archive-dark" : "archive");
         probe.scene.setMode("archive");
         const QString title = QStringLiteral("夜航 · 海岸线");
         if (!music.openArchiveSnapshot(title, {song, nextSong}, nextSong, false, direction > 0)) {
@@ -4664,7 +4662,12 @@ int Engine::selfTest() {
         }
         const auto capture = qEnvironmentVariable("RHINE_HUD_CAPTURE_DIR");
         if (!capture.isEmpty()) {
-            probe.snapshot(capture + (glass ? "/archive-hover-glass" : "/archive-hover"));
+            const auto folder = glass ? "/archive-hover-glass" : dark ? "/archive-hover-dark" : "/archive-hover";
+            probe.snapshot(capture + folder);
+            // 保持机位和材质完全相同，单独对照光晕对场景的影响。
+            const auto hoverLight = probe.m_frame.take("archiveHoverLight");
+            probe.snapshot(capture + folder + "-unlit");
+            probe.m_frame.insert("archiveHoverLight", hoverLight);
         }
         probe.routeArchivePointer("pointerleave", point);
         probe.step(2.4);
@@ -4727,8 +4730,9 @@ int Engine::selfTest() {
         }
         return true;
     };
-    ok &= checkArchiveNeighbor(false, 1);
-    ok &= checkArchiveNeighbor(true, -1);
+    ok &= checkArchiveNeighbor(false, false, 1);
+    ok &= checkArchiveNeighbor(false, true, -1);
+    ok &= checkArchiveNeighbor(true, true, -1);
 
     const auto checkArchiveShortcuts = [&] {
         auto &music = app->music;

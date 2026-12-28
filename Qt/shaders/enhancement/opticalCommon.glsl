@@ -73,11 +73,13 @@ vec3 archiveHoverGlow(vec3 color, vec3 world) {
     }
     vec2 offset = world.xz - archiveHoverLight.xy;
     float edge = 1.0 - smoothstep(2.3, 2.65, abs(offset.x));
-    float halo = exp2(-dot(offset * vec2(0.07, 0.2), offset));
-    // 浅色壳体已经接近白色，先把反射光染成琥珀色，避免叠加后只剩白斑。
-    vec3 tint = mix(vec3(1.0, 0.48, 0.06), vec3(0.15, 0.62, 1.0), archiveHoverLight.w);
-    vec3 lit = color * mix(tint, vec3(1.0), g.viewport.z) + tint * mix(1.3, 0.55, g.viewport.z);
-    return mix(color, lit, archiveHoverLight.z * edge * halo);
+    float halo = exp2(-dot(offset * vec2(0.07, 0.14), offset));
+    // 暗部提高基础照度并保留材质明暗差，浅色亮面通过暖色反射区分悬停排。
+    vec3 tint = mix(vec3(1.0, 0.76, 0.46), vec3(0.46, 0.75, 1.0), archiveHoverLight.w);
+    float luminance = max(dot(color, vec3(0.2126, 0.7152, 0.0722)), 0.0);
+    vec3 night = color + tint * (0.14 + 0.85 * luminance) / (1.0 + 2.0 * luminance);
+    vec3 day = color * vec3(1.0, 0.70, 0.32) + vec3(0.62, 0.28, 0.08);
+    return mix(color, mix(day, night, g.viewport.z), archiveHoverLight.z * edge * halo);
 }
 
 // 每个图块只存文字覆盖率。选中位与边缘淡出权重随实例提交，滚动高亮和淡出不触发图块重绘。
