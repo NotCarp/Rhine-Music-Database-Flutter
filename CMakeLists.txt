@@ -1489,10 +1489,8 @@ target_include_directories(RhineLocalFavoritesRegression PRIVATE Qt/src)
 if(MSVC)
     target_compile_options(RhineLocalFavoritesRegression PRIVATE /utf-8)
 endif()
-rhine_add_test(qt_issue244_regression library.favorites.persist_changes integration
-               "本地收藏、取消与写入失败回滚" ISSUE 244
-               COMMAND RhineLocalFavoritesRegression "${CMAKE_CURRENT_SOURCE_DIR}/output/resources")
-set_tests_properties(qt_issue244_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+find_package(Qt6 REQUIRED COMPONENTS Test)
+rhine_discover_qt_tests(RhineLocalFavoritesRegression qt_issue244_regression library favorites integration ISSUE 244)
 
 qt_add_executable(RhineLocalMetadataRegression Qt/tests/library/LocalMetadataChecks.cpp Qt/tests/library/LocalMetadataAudioFixtures.h)
 target_link_libraries(RhineLocalMetadataRegression PRIVATE RhineCore)
@@ -1557,64 +1555,10 @@ if(WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     if(NOT RHINE_QMLTESTRUNNER AND TARGET Qt6::qmltestrunner)
         set(RHINE_QMLTESTRUNNER "$<TARGET_FILE:Qt6::qmltestrunner>")
     endif()
-    if(RHINE_ENABLE_REHEARSAL)
-        if(RHINE_QMLTESTRUNNER)
-            rhine_add_test(qt_rehearsal_controls rehearsal.controls.interact_with_tracks ui
-                           "排练室音轨控件交互"
-                           COMMAND "${RHINE_QMLTESTRUNNER}"
-                                   -input "${CMAKE_CURRENT_SOURCE_DIR}/Qt/tests/tst_Rehearsal.qml")
-            set_tests_properties(qt_rehearsal_controls PROPERTIES
-                ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 60)
-        elseif(DEFINED ENV{CI})
-            message(FATAL_ERROR "The rehearsal controls test requires qmltestrunner in this Qt kit")
-        else()
-            message(WARNING "qmltestrunner not found in this Qt kit, skipping qt_rehearsal_controls")
-        endif()
+    if(NOT RHINE_QMLTESTRUNNER)
+        message(FATAL_ERROR "Desktop UI tests require qmltestrunner in this Qt kit")
     endif()
-    if(RHINE_QMLTESTRUNNER)
-        rhine_add_test(qt_archive_swipe_regression ui.archive.swipe_records ui
-                       "档案唱片滑动手势"
-                       COMMAND "${RHINE_QMLTESTRUNNER}"
-                               -input "${CMAKE_CURRENT_SOURCE_DIR}/Qt/tests/qml/tst_ArchiveSwipe.qml")
-        set_tests_properties(qt_archive_swipe_regression PROPERTIES
-            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 60)
-        rhine_add_test(qt_onboarding_regression ui.onboarding.navigate_steps ui
-                       "首次引导页面切换"
-                       COMMAND "${RHINE_QMLTESTRUNNER}"
-                               -input "${CMAKE_CURRENT_SOURCE_DIR}/Qt/tests/qml/tst_Onboarding.qml")
-        set_tests_properties(qt_onboarding_regression PROPERTIES
-            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
-        rhine_add_test(qt_playlist_import_transition_regression ui.playlist.animate_import ui
-                       "歌单导入进出过渡与减少动态效果"
-                       COMMAND "${RHINE_QMLTESTRUNNER}"
-                               -input "${CMAKE_CURRENT_SOURCE_DIR}/Qt/tests/qml/tst_PlaylistImportTransition.qml")
-        set_tests_properties(qt_playlist_import_transition_regression PROPERTIES
-            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
-        rhine_add_test(qt_panel_scroll_regression ui.panel.scroll_content ui
-                       "面板滚动交互"
-                       COMMAND "${RHINE_QMLTESTRUNNER}"
-                               -input "${CMAKE_CURRENT_SOURCE_DIR}/Qt/tests/qml/tst_PanelScroll.qml")
-        set_tests_properties(qt_panel_scroll_regression PROPERTIES
-            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
-        rhine_add_test(qt_result_list_input_regression ui.results.route_input ui
-                       "结果列表输入事件分发"
-                       COMMAND "${RHINE_QMLTESTRUNNER}"
-                               -input "${CMAKE_CURRENT_SOURCE_DIR}/Qt/tests/qml/tst_ResultListInput.qml")
-        set_tests_properties(qt_result_list_input_regression PROPERTIES
-            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
-        if(RHINE_ENABLE_DSP)
-            rhine_add_test(qt_tuning_input_regression ui.tuning.edit_values ui
-                           "调音参数输入"
-                           COMMAND "${RHINE_QMLTESTRUNNER}"
-                                   -input "${CMAKE_CURRENT_SOURCE_DIR}/Qt/tests/qml/tst_TuningInput.qml")
-            set_tests_properties(qt_tuning_input_regression PROPERTIES
-                ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
-        endif()
-    elseif(DEFINED ENV{CI})
-        message(FATAL_ERROR "The archive swipe test requires qmltestrunner in this Qt kit")
-    else()
-        message(WARNING "qmltestrunner not found under ${Qt6_DIR}/../../../bin; QML regressions skipped")
-    endif()
+    rhine_discover_qml_tests("${CMAKE_CURRENT_SOURCE_DIR}/Qt/tests")
     # 设置表按进程缓存，各后端使用独立进程，无需打开音频设备。
     foreach(backend ffmpeg fallback)
         rhine_add_test(qt_playback_settings_${backend} playback.settings.select_${backend} component

@@ -73,3 +73,38 @@ rhine_add_test(second demo.test.runs unit "重复" COMMAND cmake -E true)
         /Duplicate test id/,
     );
 });
+
+const { discover, runStages } = require('./testing/stages.cjs');
+test('自动发现新增 Node 文件，专用设备脚本单独列出', (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rhine-discovery-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(root, 'scripts'));
+    fs.mkdirSync(path.join(root, 'Qt/tests'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'scripts/test-future.cjs'), '');
+    fs.writeFileSync(path.join(root, 'scripts/test-device.cjs'), '// @requires gpu\r\n');
+    fs.writeFileSync(path.join(root, 'Qt/tests/sample.test.cjs'), '');
+    assert.deepEqual(discover(root), {
+        tests: ['scripts/test-future.cjs', 'Qt/tests/sample.test.cjs'],
+        hardware: [{ script: 'scripts/test-device.cjs', requires: 'gpu' }],
+    });
+});
+
+test('单阶段失败后继续收集独立结果，最终门禁失败', (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rhine-stages-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const file = path.join(root, 'report.json');
+    const stages = [
+        {
+            title: '失败',
+            run() {
+                throw new Error('fixture');
+            },
+        },
+        { title: '后续', run() {} },
+    ];
+    assert.throws(() => runStages(stages, file, false), /未通过/);
+    assert.deepEqual(
+        JSON.parse(fs.readFileSync(file)).map((item) => item.status),
+        ['failed', 'passed'],
+    );
+});

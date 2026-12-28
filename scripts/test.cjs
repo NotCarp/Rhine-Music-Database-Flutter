@@ -1,6 +1,6 @@
 ﻿const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { discover, execute, runStages } = require('./testing/stages.cjs');
 const { app, resourceDirectory } = require('./app-layout.cjs');
 process.chdir(path.resolve(__dirname, '..'));
 const mac = process.platform === 'darwin';
@@ -20,55 +20,44 @@ if (args.length) {
     process.exit(0);
 }
 
-function run(command, args, env = {}) {
-    const result = spawnSync(command, args, {
-        stdio: 'inherit',
-        env: {
-            ...process.env,
-            ...env,
-        },
-    });
-    if (result.error) {
-        throw result.error;
-    }
-    if (result.status !== 0) {
-        process.exit(result.status || 1);
-    }
+const { tests, hardware } = discover();
+const stages = [];
+function command(title, binary, ...args) {
+    stages.push({ title, run: () => execute(binary, args) });
 }
-run(python, ['scripts/check-qt-project.py']);
-run(process.execPath, ['scripts/check-music-upstream.cjs']);
-run(process.execPath, ['--test', 'scripts/test-distribution.cjs']);
-run(process.execPath, ['--test', 'scripts/test-testing.cjs']);
-run(process.execPath, ['--test', 'scripts/test-startup-voice-loudness.cjs']);
-run(process.execPath, ['--test', 'scripts/test-ffmpeg-decoders.cjs']);
-run(process.execPath, ['--test', 'scripts/test-ios-bridge-plugin.cjs']);
-run(process.execPath, ['--test', 'scripts/test-plugin-registry.cjs']);
-run(process.execPath, ['--test', 'scripts/test-system-proxy.cjs']);
-run(process.execPath, ['--test', 'scripts/test-plugin-package.cjs']);
 
-runCTest(python);
+command('项目结构', python, 'scripts/check-qt-project.py');
+command('音源依赖锁定', process.execPath, 'scripts/check-music-upstream.cjs');
+command('Node 离线回归', process.execPath, '--test', '--test-concurrency=1', ...tests);
+for (const file of fs
+    .readdirSync('scripts')
+    .filter((name) => /^test-.+\.py$/.test(name))
+    .sort()) {
+    command(file, python, 'scripts/' + file, '-v');
+}
+stages.push({ title: 'Qt 桌面测试', run: () => runCTest(python) });
+for (const { script, requires } of hardware) {
+    stages.push({ title: script, skip: '专用设备任务需要 ' + requires });
+}
 if (win) {
-    run(process.execPath, ['scripts/check-dxc-cache.cjs']);
+    command('DXC 缓存', process.execPath, 'scripts/check-dxc-cache.cjs');
 }
-// 验证最终应用包
-const bridgeTests = [
-    'Qt/tests/local-lyrics.cjs',
-    'Qt/tests/local-lyrics-enhanced.cjs',
-    'Qt/tests/ios-bridge.cjs',
-];
 if (fs.existsSync(pluginRoot)) {
-    run(process.execPath, ['scripts/check-packaged-flavor.cjs', bridgeRoot]);
-    run(process.execPath, ['scripts/check-packaged-bridge.cjs', bridgeRoot]);
+    command('插件清单与描述文件', process.execPath, 'scripts/check-packaged-flavor.cjs', bridgeRoot);
+    command('插件包与桥接路由', process.execPath, 'scripts/check-packaged-bridge.cjs', bridgeRoot);
 } else {
-    run(process.execPath, ['scripts/check-packaged-core.cjs', bridgeRoot]);
+    command('纯核心包边界', process.execPath, 'scripts/check-packaged-core.cjs', bridgeRoot);
 }
-for (const script of bridgeTests) {
-    run(process.execPath, [script, bridgeRoot]);
+for (const file of fs
+    .readdirSync('Qt/tests')
+    .filter((name) => name.endsWith('.bridge.cjs'))
+    .sort()) {
+    command(file, process.execPath, 'Qt/tests/' + file, bridgeRoot);
 }
 if (mac) {
-    run('codesign', ['--verify', '--deep', '--strict', app]);
+    command('macOS 应用签名', 'codesign', '--verify', '--deep', '--strict', app);
 }
-run(python, ['scripts/audit-qt.py', app]);
-run(process.execPath, ['scripts/check-distribution.cjs']);
-run(process.execPath, ['scripts/check-packaged-app.cjs', app]);
-console.log('Cross-platform offline regressions and application package audit passed');
+command('Qt 依赖审计', python, 'scripts/audit-qt.py', app);
+command('发行渠道验证', process.execPath, 'scripts/check-distribution.cjs');
+command('成品启动与离线自检', process.execPath, 'scripts/check-packaged-app.cjs', app);
+runStages(stages);

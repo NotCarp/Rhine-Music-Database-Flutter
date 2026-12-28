@@ -1,3 +1,4 @@
+#include "../support/QtTestDiscovery.h"
 #include "AppStorage.h"
 #include "Glyphs.h"
 #include "Host.h"
@@ -574,22 +575,23 @@ void checkLocalDetailAndSirenRegression(const QString &root, Glyphs *glyphs, con
 
 } // namespace
 
-int main(int argc, char **argv) {
-    QGuiApplication app(argc, argv);
-    if (app.arguments().size() < 2) {
-        qCritical() << "Missing resources root";
-        return 2;
+namespace {
+using Check = decltype(&checkLocalLikeCore);
+
+bool runFavoriteCheck(Check check) {
+    const auto root = qEnvironmentVariable("RHINE_RESOURCES");
+    if (root.isEmpty()) {
+        return false;
     }
-    const auto root = app.arguments().at(1);
     QTemporaryDir storage;
     if (!storage.isValid() || !AppStorage::initializePortable(storage.path()).isEmpty()) {
         qCritical() << "Could not create isolated AppStorage directory";
-        return 2;
+        return false;
     }
     const auto content = readObject(root + "/slots.json");
     QTemporaryDir songs;
     if (!songs.isValid()) {
-        return 2;
+        return false;
     }
     const auto songDir = songs.path();
     const QStringList files{songDir + "/fixture/01-Alpha.wav", songDir + "/fixture/02-Beta.wav",
@@ -602,17 +604,42 @@ int main(int argc, char **argv) {
     bool ok = fixtureOk && !content.isEmpty();
     if (!ok) {
         qCritical() << "Could not prepare isolated WAV and scene fixture";
-        return 2;
+        return false;
     }
     Glyphs glyphs(root);
-    checkLocalLikeCore(root, &glyphs, content, songDir, files, ok);
-    checkLocalLikeWriteFailure(root, &glyphs, content, songDir, files, ok);
-    checkLocalFavoritesCollectionUi(root, &glyphs, content, songDir, files, ok);
-    checkLocalDetailAndSirenRegression(root, &glyphs, content, songDir, files, ok);
-    if (ok) {
-        qInfo() << "Issue 244 local favorites checks passed";
-        return 0;
-    }
-    qCritical() << "Issue 244 local favorites checks failed";
-    return 1;
+    check(root, &glyphs, content, songDir, files, ok);
+    return ok;
 }
+} // namespace
+
+class LocalFavoritesTests : public QObject {
+    Q_OBJECT
+
+private:
+    RHINE_TEST(persist_changes, "本地收藏与取消持久化") {
+        QVERIFY(runFavoriteCheck(checkLocalLikeCore));
+    }
+
+    RHINE_TEST(keeps_state_when_write_fails, "收藏写入失败时保持原有状态") {
+        QVERIFY(runFavoriteCheck(checkLocalLikeWriteFailure));
+    }
+
+    RHINE_TEST(refresh_open_collection, "收藏变化同步到已打开的列表") {
+        QVERIFY(runFavoriteCheck(checkLocalFavoritesCollectionUi));
+    }
+
+    RHINE_TEST(distinguish_local_and_siren, "详情页区分本地与塞壬收藏状态") {
+        QVERIFY(runFavoriteCheck(checkLocalDetailAndSirenRegression));
+    }
+};
+
+int main(int argc, char **argv) {
+    if (argc == 2 && QByteArrayView(argv[1]) == "--list-cases") {
+        return listQtTests(LocalFavoritesTests::staticMetaObject);
+    }
+    QGuiApplication app(argc, argv);
+    LocalFavoritesTests tests;
+    return QTest::qExec(&tests, argc, argv);
+}
+
+#include "LocalFavoritesChecks.moc"

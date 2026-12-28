@@ -490,9 +490,16 @@ jobs:
         shell: bash
         run: |
           swiftc -D USE_MUSICKIT_MOCK Qt/appstore/MusicKit/{Resources,MusicService,MockMusicKitService,LyricFormats,LyricSources,PlaybackState,PlaylistOutParser,TrackMatcher,PlaylistImporter}.swift Qt/tests/MusicKitChecks.swift -o "$RUNNER_TEMP/MusicKitChecks"
-          "$RUNNER_TEMP/MusicKitChecks"
+          python3 scripts/testing/run-suite.py "MusicKit 模拟服务" "$RUNNER_TEMP/MusicKitChecks"
           swiftc Qt/appstore/MusicKit/{Resources,MusicService,LyricFormats,LyricSources,PlaybackState,PlaylistOutParser,TrackMatcher,PlaylistImporter}.swift Qt/tests/MusicKitChecks.swift -o "$RUNNER_TEMP/MusicKitResourceChecks"
-          "$RUNNER_TEMP/MusicKitResourceChecks"
+          python3 scripts/testing/run-suite.py "MusicKit 资源与播放" "$RUNNER_TEMP/MusicKitResourceChecks"
+      - name: Upload Swift test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-ios
+          path: output/test-results/
+          if-no-files-found: warn
       - name: Prepare iOS DSP compiler
         run: rustup target add aarch64-apple-ios
       - name: Build and audit unsigned IPA
