@@ -6,16 +6,24 @@ import failureOrigin from '../core/failure-origin.cjs';
 const { normalizeLyrics } = lyricsFormat;
 const { markFailure, transportReason, originOf } = failureOrigin;
 
+function httpFailureReason(status, code) {
+    if (status === 401 || status === 403) {
+        return 'auth.expired';
+    }
+    if (status === 408 || status === 504) {
+        return 'network.timeout';
+    }
+    if (status === 429 || [405, 509].includes(code)) {
+        return 'rate.limited';
+    }
+    if (status >= 500) {
+        return 'upstream.server-error';
+    }
+    return 'upstream.http-error';
+}
+
 function markHttpFailure(error, status, code) {
-    const reason = status === 401 || status === 403
-        ? 'auth.expired'
-        : status === 408 || status === 504
-          ? 'network.timeout'
-          : status === 429 || [405, 509].includes(code)
-            ? 'rate.limited'
-            : status >= 500
-              ? 'upstream.server-error'
-              : 'upstream.http-error';
+    const reason = httpFailureReason(status, code);
     if (Number.isFinite(status)) {
         error.upstreamHttpStatus = status;
     }
