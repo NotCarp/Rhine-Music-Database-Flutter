@@ -582,13 +582,15 @@ int main(int argc, char **argv) {
     }
     const auto root = app.arguments().at(1);
     QTemporaryDir storage;
-    if (!storage.isValid()) {
+    if (!storage.isValid() || !AppStorage::initializePortable(storage.path()).isEmpty()) {
         qCritical() << "Could not create isolated AppStorage directory";
         return 2;
     }
-    AppStorage::initializePortable(storage.path());
     const auto content = readObject(root + "/slots.json");
     QTemporaryDir songs;
+    if (!songs.isValid()) {
+        return 2;
+    }
     const auto songDir = songs.path();
     const QStringList files{songDir + "/fixture/01-Alpha.wav", songDir + "/fixture/02-Beta.wav",
                             songDir + "/fixture/03-Gamma.wav", songDir + "/fixture/04-Delta.wav"};
