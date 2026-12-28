@@ -1478,6 +1478,10 @@ if(WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
                  -input "${CMAKE_CURRENT_SOURCE_DIR}/Qt/tests/qml/tst_PlaylistImportTransition.qml")
         set_tests_properties(qt_playlist_import_transition_regression PROPERTIES
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
+        add_test(NAME qt_panel_scroll_regression COMMAND "${RHINE_QMLTESTRUNNER}"
+                 -input "${CMAKE_CURRENT_SOURCE_DIR}/Qt/tests/qml/tst_PanelScroll.qml")
+        set_tests_properties(qt_panel_scroll_regression PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
         add_test(NAME qt_result_list_input_regression COMMAND "${RHINE_QMLTESTRUNNER}"
                  -input "${CMAKE_CURRENT_SOURCE_DIR}/Qt/tests/qml/tst_ResultListInput.qml")
         set_tests_properties(qt_result_list_input_regression PROPERTIES
@@ -1564,6 +1568,9 @@ add_test(NAME qt_personal_liked_collection_regression COMMAND RhineNativeHudRegr
                                                                "${CMAKE_CURRENT_SOURCE_DIR}/output/resources"
                                                                --personal-liked-collection)
 set_tests_properties(qt_personal_liked_collection_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+add_test(NAME qt_hud_scroll_rails_regression COMMAND RhineNativeHudRegression
+         "${CMAKE_CURRENT_SOURCE_DIR}/output/resources" --hud-scroll-rails)
+set_tests_properties(qt_hud_scroll_rails_regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_test(NAME qt_album_scroll_rail_regression COMMAND RhineNativeHudRegression
                                                        "${CMAKE_CURRENT_SOURCE_DIR}/output/resources"
                                                        --album-scroll-rail)
