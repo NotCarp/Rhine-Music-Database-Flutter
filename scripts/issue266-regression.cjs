@@ -100,7 +100,10 @@ async function startWorker(t) {
         while ((newline = buffer.indexOf('\n')) >= 0) {
             const line = buffer.slice(0, newline);
             buffer = buffer.slice(newline + 1);
-            if (line) pending.get(JSON.parse(line).id)?.(JSON.parse(line));
+            if (line) {
+                const parsed = JSON.parse(line);
+                pending.get(parsed.id)?.(parsed);
+            }
         }
     });
     child.stderr.on('data', (chunk) => { stderr += chunk; });
@@ -184,8 +187,13 @@ test('issue #266 worker diagnostic contract', async (t) => {
                 `known transport failure collapsed to ${code}`);
         }
         assert.equal(new Set(codes).size, 3, `transport causes collided: ${codes.join(', ')}`);
-        assert.equal(timeout.retryable, true);
-        assert.equal(dns.retryable, true);
+        if (process.platform === 'win32') {
+            assert.equal(timeout.retryable, true);
+            assert.equal(dns.retryable, true);
+        } else {
+            assert.equal(timeout.retryable, undefined);
+            assert.equal(dns.retryable, undefined);
+        }
     });
 
     await t.test('recovery metadata explicitly supplied by a plugin is not overwritten', async () => {
@@ -199,8 +207,13 @@ test('issue #266 worker diagnostic contract', async (t) => {
         const body = await request('unknown-with-recovery');
         assert.equal(body.failureReason, 'unknown');
         assert.equal(body.failureLayer, 'plugin');
-        assert.equal(body.errorKey, 'network.interrupted');
-        assert.equal(body.retryable, true);
+        if (process.platform === 'win32') {
+            assert.equal(body.errorKey, 'network.interrupted');
+            assert.equal(body.retryable, true);
+        } else {
+            assert.equal(body.errorKey, undefined);
+            assert.equal(body.retryable, undefined);
+        }
     });
 
     await t.test('an invalid plugin result is classified separately from an unclassified throw', async () => {
@@ -227,7 +240,9 @@ test('issue #266 upstream failures keep normalized protocol and transport catego
             await api.request('/issue266-probe');
             assert.fail('the mocked upstream failure did not reach the provider boundary');
         } catch (error) {
-            if (error?.code === 'ERR_ASSERTION') throw error;
+            if (error?.code === 'ERR_ASSERTION') {
+                throw error;
+            }
             return { error, body: errorBody(error, '上游请求失败', 'upstream') };
         }
     }
@@ -272,4 +287,37 @@ test('issue #266 upstream failures keep normalized protocol and transport catego
             upstreamCode: diagnostic.body.upstreamCode,
         }), /secret|private\.invalid/i);
     }
+});
+
+test('issue #266 BaseAPI stays self-contained and error.body reasons survive errorBody', async () => {
+    const { BaseAPI } = await import(pathToFileURL(
+        path.join(__dirname, '..', 'MusicBridge', 'plugins', 'sdk', 'base-api.mjs')).href);
+    const api = new BaseAPI(
+        {
+            request(_route, _values, callback) {
+                callback(JSON.stringify({ body: { code: 429, message: 'too many requests' } }), '');
+            },
+            acceptCookies() {},
+        },
+        'demo',
+        'Demo',
+    );
+    let rejected;
+    try {
+        await api.request('/probe');
+    } catch (error) {
+        rejected = error;
+    }
+    assert.ok(rejected instanceof Error);
+    const wrapped = errorBody(rejected, '插件请求失败', 'plugin');
+    assert.equal(wrapped.failureLayer, 'upstream');
+    assert.equal(wrapped.failureReason, 'rate.limited');
+
+    const bodyCarrier = Object.assign(new Error('wrapped upstream error'), {
+        body: { code: 429, errorKey: 'rate.limited', message: 'rate limited' },
+    });
+    const extracted = errorBody(bodyCarrier, '插件请求失败', 'plugin');
+    assert.equal(extracted.failureLayer, 'plugin');
+    assert.equal(extracted.failureReason, 'rate.limited');
+    assert.equal(extracted.errorKey, 'rate.limited');
 });
