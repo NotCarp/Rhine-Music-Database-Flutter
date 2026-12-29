@@ -179,7 +179,7 @@ bool closeVisible(const SettingsContext &) {
 }
 
 bool debugModeVisible(const SettingsContext &) {
-#if defined(Q_OS_MACOS)
+#if defined(RHINE_CRASHPAD)
     return true;
 #else
     return false;
@@ -576,7 +576,8 @@ QString nearestStep(const QVector<int> &steps, int value) {
     }
     auto nearest = steps.first();
     for (const auto step : steps) {
-        if (std::abs(step - value) < std::abs(nearest - value)) {
+        // 提升为 qint64 再做差值，避免极端整数（如 INT_MIN）相减时发生有符号整数溢出。
+        if (std::abs(qint64(step) - qint64(value)) < std::abs(qint64(nearest) - qint64(value))) {
             nearest = step;
         }
     }
@@ -842,7 +843,7 @@ const QVector<SettingDescriptor> &descriptors() {
              .order = 100,
              .titleEn = "AUDIO QUALITY",
              .titleZh = "音质",
-             .description = "设置 → App → 音乐 → 音频质量",
+             .description = PlatformFeatures::MusicQualityPath,
              .showDescription = true,
              .actionLabel = "查看音质",
              .visible = qualityVisible});
@@ -1329,7 +1330,7 @@ const QVector<SettingDescriptor> &descriptors() {
              .order = 110,
              .titleEn = "GLOBAL SHORTCUTS",
              .titleZh = "全局快捷键",
-             .description = "自定义后台播放、音量、桌面歌词与主窗口快捷键",
+             .description = "自定义后台播放、音量、选择专辑、桌面歌词与主窗口快捷键",
              .showDescription = true,
              .actionLabel = "设置快捷键",
              .visible = [](const SettingsContext &) { return PlatformFeatures::GlobalShortcuts; }});
@@ -1593,11 +1594,11 @@ const QVector<SettingsSection> &sections() {
         {SectionId::Experimental, 6, 60, "EXPERIMENTAL FEATURES", "实验性功能", "experimental", 120,
          discRotationVisible},
         {SectionId::Storage, 7, 70, "STORAGE", "存储与缓存", "storage", 312, alwaysVisible},
-#if RHINE_SENTRY && (defined(Q_OS_MACOS) || defined(Q_OS_WIN))
+#if RHINE_SENTRY && defined(RHINE_CRASHPAD)
         {SectionId::Performance, 8, 80, "PERFORMANCE", "性能与诊断", "performance", 436, alwaysVisible},
 #elif RHINE_SENTRY
         {SectionId::Performance, 8, 80, "PERFORMANCE", "性能与诊断", "performance", 328, alwaysVisible},
-#elif defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+#elif defined(RHINE_CRASHPAD)
         {SectionId::Performance, 8, 80, "PERFORMANCE", "性能与诊断", "performance", 220, alwaysVisible},
 #else
         {SectionId::Performance, 8, 80, "PERFORMANCE", "性能与诊断", "performance", 120, alwaysVisible},

@@ -642,17 +642,15 @@ void main() {
 
     test('settings gestures distinguish taps from scrolling', () {
       final String touchInput = _source('Qt/qml/TouchInput.qml');
-      expect(touchInput, contains('id: settingsInput'));
-      expect(touchInput, contains('property bool dragged: false'));
-      expect(touchInput, contains('Math.abs(mouse.y - originY) <= 6'));
-      expect(touchInput, contains('if (!wasDragging && action !== "")'));
-      expect(touchInput, contains('root.backend.flickSettings(velocity)'));
+      expect(touchInput, contains('readonly property bool settings: !!root.backend.state.settingsScrollRect'));
+      expect(touchInput, contains('component DragSpeed: QtObject'));
+      expect(touchInput, contains('root.backend.flickSettings(speed.released())'));
+      expect(touchInput, contains('property bool gestureActive: false'));
       final String hud = _source('Qt/src/NativeHud.cpp');
-      expect(hud, contains('desktopSettingsOpen() ? rect(desktopSettingsViewport())'));
-      expect(hud, contains('advanceSettingsFlick(time)'));
+      expect(hud, contains('m_responsive.advanceFlick(compactSettingsOpen() ? &settingsScroll : nullptr)'));
       final String settings = _source('Qt/src/NativeHudSettings.cpp');
       expect(settings, contains('!categorizedSettingsOpen()'));
-      expect(settings, contains('compactSettingsOpen() ? m_responsive.unit() : 1.'));
+      expect(settings, contains('m_responsive.startFlick(stageVelocity, {}, settingsScroll)'));
     });
 
     test('wide touch scrolling starts over rows without firing their click', () {

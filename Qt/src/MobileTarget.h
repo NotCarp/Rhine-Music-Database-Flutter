@@ -8,3 +8,9 @@
 #else
 #define RHINE_MOBILE 0
 #endif
+
+#if RHINE_MOBILE || defined(RHINE_APP_STORE)
+#define RHINE_IN_PROCESS_PLAYBACK 1
+#else
+#define RHINE_IN_PROCESS_PLAYBACK 0
+#endif

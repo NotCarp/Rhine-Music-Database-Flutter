@@ -6,6 +6,7 @@
 
 #include "AppIdentity.h"
 #include "MobileTarget.h"
+#include "PlatformFeatures.h"
 #include "AppStorage.h"
 #include "storage/RenderCacheStorage.h"
 #include <optional>
@@ -627,7 +628,9 @@ int main(int argc, char **argv) {
     application.installEventFilter(&pluginFileOpenRequests);
 #endif
     QCoreApplication::setApplicationVersion(AppIdentity::currentVersion());
+#if !(defined(Q_OS_MACOS) && defined(RHINE_APP_STORE))
     application.setWindowIcon(QIcon(":/icons/icon-256.png"));
+#endif
     QGuiApplication::setApplicationDisplayName(AppIdentity::DisplayName);
     const auto args = application.arguments();
 #if !RHINE_MOBILE
@@ -919,7 +922,7 @@ int main(int argc, char **argv) {
     }
 #endif
     if (test) {
-#if !RHINE_MOBILE
+#if !RHINE_IN_PROCESS_PLAYBACK
         if (args.contains("--portrait-frost-blur")) {
             return Engine::runPortraitFrostBlurChecks(root) ? 0 : 1;
         }
@@ -956,10 +959,10 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
-    // 桌面版：音频、账号与播放队列由独立后台服务持有，界面进程只负责渲染。
+    // 社区桌面版通过独立服务播放；商店版与移动端向 Engine 传入空连接，在进程内创建 Host。
     // 服务随界面启动并与其生命周期绑定：界面退出或崩溃都会停止播放并结束服务。
     std::unique_ptr<PlaybackConnection> playback;
-#if !RHINE_MOBILE
+#if !RHINE_IN_PROCESS_PLAYBACK
     if (!offline) {
         playback = std::make_unique<PlaybackConnection>();
         QString error;
@@ -1031,7 +1034,7 @@ int main(int argc, char **argv) {
 #endif
     const auto acceptPluginFileOpens = [&](QWindow *window) {
         pluginFileOpenRequests.setReceiver(backend.get(), window);
-#if !RHINE_MOBILE
+#if !RHINE_IN_PROCESS_PLAYBACK
         if (playback) {
 #ifdef Q_OS_WIN
             QTimer::singleShot(0, playback.get(), &PlaybackConnection::markInterfaceReady);
@@ -1160,7 +1163,7 @@ int main(int argc, char **argv) {
     std::unique_ptr<QObject> mvWindow;
     std::unique_ptr<QObject> mvWallpaper;
     const auto initializeMvWindows = [&] {
-        if (offline) {
+        if (!PlatformFeatures::MusicVideo || offline) {
             return;
         }
         QQmlComponent component(&engine, QUrl(QStringLiteral("qrc:/qt/qml/RhineMusic/MvWindow.qml")));
