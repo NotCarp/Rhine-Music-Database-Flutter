@@ -41,6 +41,28 @@ void main() {
       _stripKotlinComments(_source(
         'android/app/src/main/kotlin/rhine/music/database/lite/MainActivity.kt',
       ));
+  final String statusBarLyricsActivity =
+      _stripKotlinComments(_source(
+        'android/app/src/main/kotlin/rhine/music/database/lite/StatusBarLyricsActivity.kt',
+      ));
+  final String statusBarLyricsChannel =
+      _stripKotlinComments(_source(
+        'android/app/src/main/kotlin/rhine/music/database/lite/StatusBarLyricsChannel.kt',
+      ));
+
+  test('FullMode has no Lyricon setting, preference or publisher', () {
+    for (final path in [
+      'Qt/Android.cmake',
+      'Qt/src/SettingsSchema.cpp',
+      'Qt/src/NativeHudSettings.cpp',
+      'Qt/src/Host.cpp',
+      'Qt/src/PlatformAndroid.cpp',
+      'Qt/src/MusicPlayer.cpp',
+    ]) {
+      expect(_source(path).toLowerCase(), isNot(contains('lyricon')), reason: path);
+    }
+    expect(proguard, isNot(contains('rhine.music.database.lyricon.')));
+  });
 
   group('AndroidManifest', () {
     test('Flutter EntryActivity is the only exported launcher', () {
@@ -53,6 +75,19 @@ void main() {
         contains('android:name=".EntryActivity"'),
       );
       expect(manifestCode, isNot(contains('.ModeGateActivity')));
+    });
+
+    test('Lyricon only queries its two optional receiver packages', () {
+      final queries = RegExp(r'<queries>([\s\S]*?)</queries>')
+          .firstMatch(manifestCode)![1]!;
+      final packages = RegExp(r'<package\s+android:name="([^"]+)"')
+          .allMatches(queries)
+          .map((match) => match[1]);
+      expect(packages, unorderedEquals(<String>[
+        'com.lidesheng.hyperlyric',
+        'io.github.proify.lyricon',
+      ]));
+      expect(manifestCode, isNot(contains('android.permission.QUERY_ALL_PACKAGES')));
     });
 
     test('EntryActivity keeps the Flutter engine across configuration changes', () {
@@ -85,11 +120,11 @@ void main() {
               .firstMatch(manifestCode)!
               .group(0)!;
       expect(fullActivity, contains('android:screenOrientation="fullUser"'));
+      // targetSdk 37（Android 17）起大屏（sw>=600dp）强制自适应，Android 16 的
+      // PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY 停用开关被移除，不能再靠它锁方向。
       expect(
         manifestCode,
-        contains(
-          'android.window.PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY',
-        ),
+        isNot(contains('PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY')),
       );
       expect(
         manifestCode,
@@ -260,13 +295,12 @@ void main() {
       expect(androidWindow, contains('RHINE_RENDER_PORTRAIT'));
       expect(androidWindow, contains('double(width) / height < 1.05'));
       final String engine = _source('Qt/src/Engine.cpp');
-      expect(engine, contains('scene.resize(width / (height / 1080), 1080)'));
-      expect(engine, contains('app->step(time, m_width / (m_height / 1080)'));
+      expect(engine, contains('app->stepFast(seconds, m_width / (m_height / 1080)'));
       expect(engine, isNot(contains('hudDisplayScale')));
       final String hud = _source('Qt/src/Hud.cpp');
       expect(hud, contains('painter->scale(height() / 1080, height() / 1080)'));
       final String layout = _source('Qt/src/ResponsiveHudLayout.cpp');
-      expect(layout, contains('m_unit = stageWidth / 393'));
+      expect(layout, contains('m_unit = (stageWidth - reserved) / 393'));
       expect(layout, isNot(contains('m_originX')));
     });
 
@@ -294,19 +328,21 @@ void main() {
     test('Full and Lite scan the same Android plugin root and state file', () {
       final String hostPlugins = _source('Qt/src/HostPlugins.cpp');
       final String host = _source('Qt/src/Host.cpp');
+      final String pluginService = _source('Qt/src/PluginService.cpp');
       final String pluginBridge =
           _source(
             'android/app/src/main/kotlin/rhine/music/database/porting/PluginBridge.kt',
           );
-      expect(hostPlugins, contains('getExternalFilesDir'));
-      expect(hostPlugins, contains('parentPath + "/file/plugin"'));
-      expect(hostPlugins, contains('pluginRoot() + "/plugins-state.json"'));
-      expect(hostPlugins, contains('QDir(pluginRoot() + "/" + id).exists()'));
+      expect(pluginService, contains('getExternalFilesDir'));
+      expect(pluginService, contains('parentPath + "/file/plugin"'));
+      expect(pluginService, contains('pluginRoot() + "/plugins-state.json"'));
+      expect(pluginService, contains('pluginRoot() + "/" + id'));
+      expect(hostPlugins, contains('QDir(catalog.pluginRoot() + "/" + id).exists()'));
       expect(
         hostPlugins,
         isNot(contains('AppStorage::dataDirectory() + "/plugins/" + id')),
       );
-      expect(host, contains('pluginRoot() + "/" + provider'));
+      expect(pluginService, contains('catalog.pluginRoot() + "/" + provider'));
       expect(
         host,
         isNot(contains('AppStorage::dataDirectory() + "/plugins/" + provider')),
@@ -441,11 +477,9 @@ void main() {
 
     test('Android FullMode skips desktop-only Qt regressions', () {
       final String cmake = _source('CMakeLists.txt');
-      expect(cmake, contains('if(IOS OR ANDROID)'));
-      expect(
-        cmake,
-        contains('也不构建桌面回归'),
-      );
+      expect(cmake, contains('if(IOS OR ANDROID OR OHOS)'));
+      expect(cmake, contains('RHINE_MOBILE_PLATFORM'));
+      expect(cmake, contains('if(RHINE_MOBILE_PLATFORM)\n    return()'));
       final String buildScript = _source('scripts/build-flutter-android.cjs');
       expect(
         buildScript,
@@ -458,6 +492,155 @@ void main() {
     test('Lite keeps its Flutter host and liteMain entry', () {
       expect(lite, contains('class MainActivity : ModeFlutterActivity()'));
       expect(lite, contains('getDartEntrypointFunctionName(): String = "liteMain"'));
+    });
+
+    test('status bar lyrics uses its own Activity and guarded overlay permission', () {
+      expect(
+        manifestCode,
+        contains('android.permission.SYSTEM_ALERT_WINDOW'),
+      );
+      expect(
+        manifestCode,
+        contains('android:name=".lite.StatusBarLyricsActivity"'),
+      );
+      final String activityTag =
+          RegExp(
+                r'<activity\s+android:name="\.lite\.StatusBarLyricsActivity"[^>]*>',
+              )
+              .firstMatch(manifestCode)!
+              .group(0)!;
+      expect(activityTag, contains('android:exported="false"'));
+      expect(
+        statusBarLyricsActivity,
+        contains('class StatusBarLyricsActivity : FlutterActivity()'),
+      );
+      expect(
+        statusBarLyricsActivity,
+        contains('StatusBarLyricsSettingsEngine.DART_ENTRYPOINT'),
+      );
+      expect(statusBarLyricsActivity, contains('provideFlutterEngine'));
+      expect(statusBarLyricsActivity, contains('StatusBarLyricsSettingsEngine.bind'));
+      expect(statusBarLyricsActivity, contains('StatusBarLyricsSettingsEngine.unbind'));
+      expect(statusBarLyricsActivity, contains('channel?.onActivityResult'));
+      expect(_source('lib/android_entrypoints.dart'), contains('statusBarLyricsMain'));
+      final String modeHost =
+          _stripKotlinComments(_source(
+            'android/app/src/main/kotlin/rhine/music/database/ModeFlutterActivity.kt',
+          ));
+      expect(modeHost, contains('StatusBarLyricsChannel.install'));
+      expect(modeHost, contains('statusBarLyricsChannel?.dispose()'));
+      expect(modeHost, contains('StatusBarLyricsSettingsEngine.scheduleWarmUp'));
+      final String settingsEngine =
+          _stripKotlinComments(_source(
+            'android/app/src/main/kotlin/rhine/music/database/lite/StatusBarLyricsSettingsEngine.kt',
+          ));
+      expect(
+        settingsEngine,
+        contains('const val DART_ENTRYPOINT = "statusBarLyricsMain"'),
+      );
+      expect(settingsEngine, contains('executeDartEntrypoint'));
+      expect(statusBarLyricsChannel, contains('fun bind(activity: Activity)'));
+      expect(statusBarLyricsChannel, contains('fun unbind(activity: Activity)'));
+      expect(lite, contains('installStatusBarLyrics: Boolean = true'));
+
+      final String lyricsMain = _source(
+        'lib/lite/status_bar_lyrics_main.dart',
+      );
+      expect(lyricsMain, contains('WidgetsBindingObserver'));
+      expect(lyricsMain, contains('preferences.reload()'));
+    });
+
+    test('status bar lyrics propagates typed native failures instead of a canned error', () {
+      for (final String code in <String>[
+        'overlay_permission_denied',
+        'permission_settings_unavailable',
+        'permission_settings_security',
+        'permission_request_busy',
+        'activity_unavailable',
+        'bad_args',
+      ]) {
+        expect(statusBarLyricsChannel, contains('"$code"'), reason: code);
+      }
+      final String statusBarLyricsOverlay = _source(
+        'android/app/src/main/kotlin/rhine/music/database/lite/StatusBarLyricsOverlay.kt',
+      );
+      for (final String code in <String>[
+        'overlay_attach_failed',
+        'overlay_update_failed',
+        'overlay_detach_failed',
+        'config_write_failed',
+      ]) {
+        expect(statusBarLyricsOverlay, contains('"$code"'), reason: code);
+      }
+      expect(
+        statusBarLyricsChannel,
+        contains('result.error(error.code, error.message ?: error.code, error.details)'),
+      );
+      expect(statusBarLyricsChannel, contains('startActivityForResult'));
+      expect(
+        _source(
+          'android/app/src/main/kotlin/rhine/music/database/lite/StatusBarLyricsConfig.kt',
+        ),
+        contains('Settings.canDrawOverlays'),
+      );
+    });
+
+    test('status bar lyrics follows playback visibility and capped Y contract', () {
+      final String platform = _source(
+        'lib/lite/status_bar_lyrics/status_bar_lyrics_platform.dart',
+      );
+      expect(platform, contains("'playing': playing"));
+      expect(platform, contains('statusBarLyricsMaxYPercent = 10'));
+      expect(
+        _source('lib/lite/app/lite_app.dart'),
+        contains('playing: line.playing'),
+      );
+
+      final String visibility = _stripKotlinComments(
+        _source(
+          'android/app/src/main/kotlin/rhine/music/database/lite/StatusBarLyricsVisibility.kt',
+        ),
+      );
+      expect(visibility, contains('STATUS_BAR_LYRICS_HIDE_DELAY_MS = 3000L'));
+      expect(visibility, contains('graceActive'));
+      expect(statusBarLyricsChannel, contains('arguments["playing"] as? Boolean'));
+
+      final String overlay = _stripKotlinComments(
+        _source(
+          'android/app/src/main/kotlin/rhine/music/database/lite/StatusBarLyricsOverlay.kt',
+        ),
+      );
+      expect(overlay, contains('StatusBarLyricsAutoHide'));
+      expect(
+        overlay,
+        contains('updateLyrics(primary: String, secondary: String, playing: Boolean)'),
+      );
+      expect(overlay, contains('StatusBarLyricsGeometry.maxYDp'));
+      expect(overlay, contains('FLAG_NOT_TOUCHABLE'));
+      expect(overlay, isNot(contains('handleDrag')));
+
+      final String config = _stripKotlinComments(
+        _source(
+          'android/app/src/main/kotlin/rhine/music/database/lite/StatusBarLyricsConfig.kt',
+        ),
+      );
+      expect(config, contains('MAX_Y_PERCENT = 10'));
+
+      final String view = _stripKotlinComments(
+        _source(
+          'android/app/src/main/kotlin/rhine/music/database/lite/StatusBarLyricsView.kt',
+        ),
+      );
+      expect(view, contains('"暂无歌词信息"'));
+      expect(view, isNot(contains('onTouchEvent')));
+      expect(view, isNot(contains('onDrag')));
+
+      final String settingsPage = _source(
+        'lib/lite/pages/status_bar_lyrics_page.dart',
+      );
+      expect(settingsPage, isNot(contains('显示说明')));
+      expect(settingsPage, isNot(contains('悬浮窗权限已授权')));
+      expect(settingsPage, isNot(contains('可直接拖动')));
     });
   });
 
@@ -486,17 +669,15 @@ void main() {
 
     test('settings gestures distinguish taps from scrolling', () {
       final String touchInput = _source('Qt/qml/TouchInput.qml');
-      expect(touchInput, contains('id: settingsInput'));
-      expect(touchInput, contains('property bool dragged: false'));
-      expect(touchInput, contains('Math.abs(mouse.y - originY) <= 6'));
-      expect(touchInput, contains('if (!wasDragging && action !== "")'));
-      expect(touchInput, contains('root.backend.flickSettings(velocity)'));
+      expect(touchInput, contains('readonly property bool settings: !!root.backend.state.settingsScrollRect'));
+      expect(touchInput, contains('component DragSpeed: QtObject'));
+      expect(touchInput, contains('root.backend.flickSettings(speed.released())'));
+      expect(touchInput, contains('property bool gestureActive: false'));
       final String hud = _source('Qt/src/NativeHud.cpp');
-      expect(hud, contains('desktopSettingsOpen() ? rect(desktopSettingsViewport())'));
-      expect(hud, contains('advanceSettingsFlick(time)'));
+      expect(hud, contains('m_responsive.advanceFlick(compactSettingsOpen() ? &settingsScroll : nullptr)'));
       final String settings = _source('Qt/src/NativeHudSettings.cpp');
       expect(settings, contains('!categorizedSettingsOpen()'));
-      expect(settings, contains('compactSettingsOpen() ? m_settingsStageWidth / 393. : 1.'));
+      expect(settings, contains('m_responsive.startFlick(stageVelocity, {}, settingsScroll)'));
     });
 
     test('wide touch scrolling starts over rows without firing their click', () {
@@ -504,23 +685,12 @@ void main() {
       expect(touchInput, contains('id: wideScrollSurface'));
       expect(touchInput, contains('PointerHandler.CanTakeOverFromAnything'));
       expect(touchInput, contains('dragThreshold: 8'));
-      expect(touchInput, contains('centroid.scenePressPosition'));
+      expect(touchInput, contains('centroid.scenePosition'));
       final String overlay = _source('Qt/qml/Overlay.qml');
-      expect(
-        overlay,
-        contains(
-          'TouchInput {\n'
-          '        anchors.fill: parent\n'
-          '        stage: overlay\n'
-          '        backend: rhine\n'
-          '        // 页面按钮由后面的 controls hit 层绘制；仲裁层必须位于它们之上，\n'
-          '        // 才能在按住文字后越过阈值时接管为滚动，并在纯点击释放时分发原 action。\n'
-          '        z: 1',
-        ),
-      );
+      expect(overlay, contains('TouchInput {\n        enabled: !overlay.guideVisible\n        stage: overlay\n        backend: rhine'));
       expect(overlay, contains('property bool pressMoved: false'));
       expect(overlay, contains('Math.hypot(mouse.x - pressOrigin.x'));
-      expect(overlay, contains('if (!pressMoved && containsMouse) {\n                            rhine.action'));
+      expect(overlay, contains('if (!pressMoved && containsMouse && actionStillCurrent) {\n                            rhine.action'));
       expect(overlay, contains('function scrollableAction(action)'));
       expect(overlay, contains('mouse.device === PointerDevice.Mouse'));
       final String hud = _source('Qt/src/NativeHud.cpp');
@@ -534,7 +704,8 @@ void main() {
       expect(hud, contains("qEnvironmentVariable(\"RHINE_HUD_TEXT_CACHE\") != QLatin1String(\"0\")"));
       final String glyphs = _source('Qt/src/Glyphs.cpp');
       expect(glyphs, contains('#if defined(Q_OS_DARWIN) || defined(Q_OS_ANDROID)'));
-      expect(glyphs, contains('rasterized = cacheText && drawRasterCommand(c, a)'));
+      expect(glyphs, contains('rasterized = scrollText && drawScrollText(c, a)'));
+      expect(glyphs, contains('rasterized = drawRasterCommand(c, a)'));
       final String session = _source('Qt/src/MusicSession.cpp');
       expect(session, contains('QtConcurrent::run'));
       expect(session, contains('writeSessionBytes(directory, bytes)'));

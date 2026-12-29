@@ -6,28 +6,40 @@
     "license": "SEE LICENSE IN LICENSE",
     "scripts": {
         "build:android": "node scripts/build-android.cjs",
+        "build:libnode:android": "bash scripts/build-libnode-android.sh",
         "build:qt:android": "node scripts/build-qt-android.cjs",
         "build:flutter:android": "node scripts/build-flutter-android.cjs",
+        "build:flutter:ohos": "node scripts/build-flutter-ohos.cjs",
+        "build:qt:ohos": "node scripts/build-qt-ohos.cjs",
+        "build:openssl:ohos": "node scripts/build-openssl-ohos.cjs",
         "build:flutter:linux": "node scripts/build-flutter-linux.cjs",
+        "build:node:ohos": "node scripts/build-node-ohos.cjs",
+        "test:ohos": "node scripts/test-ohos.cjs",
         "package:linux": "node scripts/package-linux.cjs",
         "bundle:bridge": "node scripts/bundle-bridge.cjs",
         "bundle:plugins": "node scripts/bundle-plugins.cjs",
         "plugin:package": "node scripts/plugin-package.cjs",
+        "build": "node scripts/build.cjs",
+        "package:cmake": "node scripts/build.cjs --cmake-package",
+        "test": "node scripts/test.cjs",
+        "test:list": "node scripts/testing/catalog.cjs",
+        "test:coverage": "node scripts/test-coverage.cjs",
         "check:core-boundary": "node scripts/check-core-boundary.cjs",
         "check:contract-freeze": "node scripts/check-contract-freeze.cjs",
         "check:plugin-contracts": "node scripts/check-plugin-contracts.cjs",
         "check:provider-literals": "node scripts/check-provider-literals.cjs",
-        "check:ffx-shaders": "node scripts/update-ffx-shader-manifest.cjs --check",
+        "check:android-16kb": "python3 scripts/check-android-16kb.py",
         "format": "node scripts/format.cjs",
         "format:check": "node scripts/format.cjs --check",
         "lint": "eslint .",
         "test:android-toolchain": "node --test scripts/test-android-toolchain.cjs",
+        "test:android-16kb": "node --test scripts/test-android-16kb.cjs",
         "test:cli": "node --test scripts/test-cli-terminal.cjs",
         "test:linux-package": "node --test scripts/test-linux-package.cjs"
     },
     "devDependencies": {
         "esbuild": "0.28.2",
-        "eslint": "10.16.0",
-        "prettier": "3.9.10"
+        "eslint": "10.17.0",
+        "prettier": "3.10.3"
     }
 }

@@ -6,14 +6,21 @@
 
 // 平台特性宏
 namespace PlatformFeatures {
-#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+#if defined(Q_OS_ANDROID) || defined(Q_OS_HARMONY) || defined(Q_OS_IOS)
 inline constexpr bool TouchInterface = true;
 #else
 inline constexpr bool TouchInterface = false;
 #endif
 #if defined(RHINE_APP_STORE) && defined(Q_OS_IOS)
-int musicAuthorization();
 void requestMusicAuthorization(QObject *owner);
+#endif
+#if defined(RHINE_APP_STORE) && (defined(Q_OS_IOS) || !defined(USE_MUSICKIT_MOCK))
+int musicAuthorization();
+#endif
+#ifdef Q_OS_MACOS
+inline constexpr auto MusicQualityPath = "音乐 → 设置 → 播放 → 音频质量";
+#else
+inline constexpr auto MusicQualityPath = "设置 → App → 音乐 → 音频质量";
 #endif
 #ifdef RHINE_APP_STORE
 inline constexpr bool ExternalPlugins = false;
@@ -67,12 +74,13 @@ inline constexpr bool InterfaceSounds = true;
 #else
 inline constexpr bool InterfaceSounds = false;
 #endif
-#if !defined(Q_OS_ANDROID) && (defined(Q_OS_WIN) || defined(Q_OS_LINUX) || defined(Q_OS_MACOS) || defined(Q_OS_IOS))
+#if !defined(Q_OS_ANDROID) && !defined(Q_OS_HARMONY) && (defined(Q_OS_WIN) || defined(Q_OS_LINUX) || defined(Q_OS_MACOS) || defined(Q_OS_IOS))
 inline constexpr bool DesktopMusicSearch = true;
 #else
 inline constexpr bool DesktopMusicSearch = false;
 #endif
-#if !RHINE_MOBILE && (defined(Q_OS_WIN) || defined(Q_OS_LINUX) || defined(Q_OS_MACOS))
+#if !RHINE_MOBILE && !defined(RHINE_APP_STORE) && \
+    (defined(Q_OS_WIN) || (defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)) || defined(Q_OS_MACOS))
 inline constexpr bool MusicVideo = true;
 #else
 inline constexpr bool MusicVideo = false;
@@ -87,17 +95,15 @@ inline constexpr bool DesktopWallpaper = true;
 #else
 inline constexpr bool DesktopWallpaper = false;
 #endif
-#if RHINE_MOBILE
-// 移动端没有独立的官方客户端可交付，也没有可枚举的本地音乐目录与逐应用音量。
+inline constexpr bool DesktopWindowControls = !RHINE_MOBILE;
+#if RHINE_MOBILE || defined(RHINE_APP_STORE)
 inline constexpr bool OfficialPlayback = false;
 inline constexpr bool LocalMusic = false;
 inline constexpr bool ApplicationVolume = false;
-inline constexpr bool DesktopWindowControls = false;
 #else
 inline constexpr bool OfficialPlayback = true;
 inline constexpr bool LocalMusic = true;
 inline constexpr bool ApplicationVolume = true;
-inline constexpr bool DesktopWindowControls = true;
 #endif
 // 桌面悬浮歌词
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)

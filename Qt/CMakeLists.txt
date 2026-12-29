@@ -16,6 +16,10 @@ set_source_files_properties(qml/OnboardingHeroVisual.qml PROPERTIES QT_RESOURCE_
 set_source_files_properties(qml/PlaylistImportPage.qml PROPERTIES QT_RESOURCE_ALIAS PlaylistImportPage.qml)
 set_source_files_properties(qml/Overlay.qml PROPERTIES QT_RESOURCE_ALIAS Overlay.qml)
 set_source_files_properties(qml/ResultListInput.qml PROPERTIES QT_RESOURCE_ALIAS ResultListInput.qml)
+foreach(component IN ITEMS PanelFlickable PanelListView PanelScrollBar)
+    set_source_files_properties(qml/${component}.qml PROPERTIES QT_RESOURCE_ALIAS ${component}.qml)
+endforeach()
+set_source_files_properties(qml/ScrollRailInput.qml PROPERTIES QT_RESOURCE_ALIAS ScrollRailInput.qml)
 set_source_files_properties(qml/TouchInput.qml PROPERTIES QT_RESOURCE_ALIAS TouchInput.qml)
 set_source_files_properties(qml/LocalMusicDialogs.qml PROPERTIES QT_RESOURCE_ALIAS LocalMusicDialogs.qml)
 set_source_files_properties(qml/PerformancePanel.qml PROPERTIES QT_RESOURCE_ALIAS PerformancePanel.qml)
@@ -47,6 +51,10 @@ qt_add_qml_module(
     ${desktopVideoQml}
     qml/Overlay.qml
     ${RHINE_REHEARSAL_QML}
+    qml/PanelFlickable.qml
+    qml/PanelListView.qml
+    qml/PanelScrollBar.qml
+    qml/ScrollRailInput.qml
     qml/TouchInput.qml
     qml/ResultListInput.qml
     qml/LocalMusicDialogs.qml
@@ -67,7 +75,7 @@ qt_add_qml_module(
 # Linux 桌面使用系统共享 Qt，运行时按 qt.conf 加载 QML 插件。Qt 6.12 会从
 # 根 CMake 目标扫描整个仓库，连 third_party/qt 的上游测试 QML 也一并读入，
 # 既拖慢配置又会被无效测试文件打断；共享库构建不需要这份隐式导入清单。
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID AND NOT OHOS)
     set_target_properties(RhineMusicDatabase PROPERTIES QT_QML_MODULE_NO_IMPORT_SCAN TRUE)
 endif()
 
@@ -78,6 +86,19 @@ if(APPLE
    AND RHINE_PACKAGE_APP)
     find_program(RHINE_NPM_EXECUTABLE NAMES npm REQUIRED)
     get_filename_component(RHINE_QT_KIT "${Qt6_DIR}/../../.." ABSOLUTE)
+    if(RHINE_DISTRIBUTION STREQUAL "appstore")
+        # Xcode GUI 构建阶段的 PATH 不含 Homebrew，直接调用绝对路径 node 避免 npm 的 env: node 报错。
+        find_program(RHINE_NODE_EXECUTABLE NAMES node REQUIRED)
+        get_filename_component(RHINE_NODE_DIR "${RHINE_NODE_EXECUTABLE}" DIRECTORY)
+        add_custom_command(TARGET RhineMusicDatabase POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E env "PATH=${RHINE_NODE_DIR}:/usr/bin:/bin:/usr/sbin:/sbin"
+                    "${RHINE_NODE_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/build.cjs" --cmake-package
+                    "$<TARGET_BUNDLE_DIR:RhineMusicDatabase>" "${RHINE_QT_KIT}" "$<CONFIG>"
+                    --appstore "${CMAKE_BINARY_DIR}"
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+            VERBATIM)
+        return()
+    endif()
     # 脚本、字体和场景数据改变时重新链接，确保 POST_BUILD 重新生成部署资源。
     file(
         GLOB_RECURSE

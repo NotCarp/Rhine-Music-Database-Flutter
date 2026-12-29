@@ -180,12 +180,12 @@ Flutter 入口（lib/main.dart / lib/android_entrypoints.dart）
 
 ### 通用前置条件
 
-- Flutter 3.47.x / Dart 3.13.x；CI 固定 Flutter `3.47.8`
+- Flutter 3.50.x / Dart 3.14.x；CI 固定 Flutter `3.50.4`
 - Node.js 与 npm，先执行 `npm ci`
 - Python 3、CMake 3.24+ 与 Ninja
 - Android/Linux 分别使用各自的 Qt 6.12.1 kit
 
-Android 还需要 Android SDK、NDK r27+、Rust `aarch64-linux-android` 目标和 Flick/Qt/media-kit 子模块。Linux 还需要 GTK 3、GStreamer 1.x、Rust stable 与 Qt 桌面依赖；完整清单见 [docs/LINUX.md](docs/LINUX.md)。
+Android 还需要 Android SDK、NDK r28+（`libnode.so` 源码构建另需 NDK r24 与 Python 3.11）、Rust `aarch64-linux-android` 目标和 Flick/Qt/media-kit 子模块。Linux 还需要 GTK 3、GStreamer 1.x、Rust stable 与 Qt 桌面依赖；完整清单见 [docs/LINUX.md](docs/LINUX.md)。
 
 ### Android
 
@@ -194,11 +194,13 @@ git submodule update --init --depth 1 third_party/qt third_party/Flick third_par
 npm ci
 npm run build:qt:android -- --check
 # 本机没有 Qt Android kit 时先运行：npm run build:qt:android
+npm run build:libnode:android
 npm run build:flutter:android
 # 调试包：npm run build:flutter:android -- --debug
+npm run check:android-16kb -- build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
 ```
 
-正式 Android 产物只走 `npm run build:flutter:android`。裸 `flutter build apk` 会跳过资源、Qt staging、Flick 补丁、APK 分片与版本码校验；Gradle 也硬性要求 Qt staging 与 `lib/android_entrypoints.dart` 双入口完整。环境变量、JDK 版本区间、签名和排障见 [docs/ANDROID.md](docs/ANDROID.md)。
+正式 Android 产物只走 `npm run build:flutter:android`。裸 `flutter build apk` 会跳过资源、Qt staging、Flick 补丁、APK 分片、版本码与 16 KB ELF 对齐校验；Gradle 也硬性要求 Qt staging 与 `lib/android_entrypoints.dart` 双入口完整。Android 所有共享库（Qt、应用与 nodehost、Flick Rust、Flutter/Sentry/DataStore 及源码构建的 `libnode.so`）统一按 16 KB 页对齐构建并检查。环境变量、JDK 版本区间、签名和排障见 [docs/ANDROID.md](docs/ANDROID.md)。
 
 真机核验、保数据安装、模式切换、截图/输入和性能诊断见 [Android 真机操作与调试](.agents/skills/rhine-device-debug/SKILL.md) 与 [docs/ANDROID.md](docs/ANDROID.md#17-真机操作与调试)。该 skill 由仓库维护并标记为可更新。
 
@@ -245,6 +247,8 @@ flutter test test/entry/platform_entry_test.dart -r expanded
 
 会话、插件、搜索历史和播放历史保存在应用私有目录或 XDG 数据根。清除缓存不会删除主题、账号、插件安装记录、`plugin-data` 或用户显式保存的数据。Flutter 启动层的诊断初始化位于 `lib/core/diagnostics/flutter_bootstrap.dart`；启动同意门与页面模块保留在 `lib/app/consent_gate.dart`、`lib/ui/pages/consent_page.dart`，Android 诊断/缓存路径属于平台隔离契约。
 
+iOS App Store 版使用「导入外部歌单」功能时，仅会将用户主动粘贴的公开歌单链接或分享文案直接发送至第三方公共解析服务 `playlistout-api.lengxiqwq.com`（由开源项目 [Playlist Out](https://github.com/LengxiQwQ/playlistout) 提供），不附带 Apple 凭据或源平台账号信息。
+
 登录为可选功能。应用不读取浏览器或官方客户端的登录信息。
 
 ## Star History
@@ -263,6 +267,7 @@ flutter test test/entry/platform_entry_test.dart -r expanded
 - **[LyricsX](https://github.com/MxIris-LyricsX-Project/LyricsX)**：歌词获取、解析与显示分层参考。
 - **[LyricsKit](https://github.com/MxIris-LyricsX-Project/LyricsKit)**：LRC、YRC、KRC 格式解析移植，`MusicBridge/lyrics-format.cjs` 单独采用 MPL-2.0，固定版本与许可随包保留。
 - **[Lyrimuse](https://github.com/Yudaotor/lyrimuse)**：统一时间轴、歌词同步与录音版本匹配思路参考。
+- **[Playlist Out](https://github.com/LengxiQwQ/playlistout)**：iOS App Store 版外部歌单分享链接的公共解析服务。
 
 ## 声明与许可
 

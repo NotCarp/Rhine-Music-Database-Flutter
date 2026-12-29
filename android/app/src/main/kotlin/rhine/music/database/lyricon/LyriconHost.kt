@@ -8,42 +8,76 @@ import io.github.proify.lyricon.provider.ConnectionListener
 import io.github.proify.lyricon.provider.ConnectionStatus
 import io.github.proify.lyricon.provider.LyriconFactory
 import io.github.proify.lyricon.provider.LyriconProvider
+import rhine.music.database.ModeLaunchSession
+import rhine.music.database.RhineMode
 import java.util.concurrent.Executors
 
-/** Shared dispatch. Flutter borrows the media-session channel, Qt calls this same host via JNI. */
+/** Only the active LiteMode media channel can acquire a Lyricon provider. */
 internal object LyriconHost {
-    internal val publisher = LyriconPublisher(Executors.newSingleThreadScheduledExecutor { task ->
-        Thread(task, "RhineLyricon")
-    })
+    private val worker by lazy {
+        Executors.newSingleThreadScheduledExecutor { task -> Thread(task, "RhineLyricon") }
+    }
+    internal val publisher by lazy { LyriconPublisher(worker) }
 
-    @JvmStatic
-    fun isSupported(): Boolean = LyriconPlatform.isSupported()
+    @Volatile private var receiverAvailable = false
 
-    @JvmStatic
+    fun hasReceiver(): Boolean = receiverAvailable
+
+    // Only the worker looks up receivers. Never read the main-thread session here.
+    @Synchronized
+    fun refreshEnvironment(context: Context?): Boolean {
+        receiverAvailable = context != null && LyriconPlatform.hasReceiver(context)
+        return receiverAvailable
+    }
+
+    fun refreshAsync(context: Context, result: MethodChannel.Result) {
+        worker.execute { result.success(refreshEnvironment(context)) }
+    }
+
+    // Use the live host, not rhine_mode: changing that preference takes effect on cold start.
+    fun isSupported(
+        mode: RhineMode? = ModeLaunchSession.runningMode(),
+        deviceSupported: Boolean = LyriconPlatform.isSupported(),
+    ): Boolean = mode == RhineMode.LITE && deviceSupported
+
     fun attach(context: Context?): Long {
-        if (context == null || !isSupported()) return 0L
+        if (context == null || !hasReceiver() || !isSupported()) return 0L
         val application = context.applicationContext
         return publisher.attach { listener -> SdkLyriconSink(application, listener) }
     }
 
-    @JvmStatic
     fun detach(owner: Long) = publisher.detach(owner)
 
-    @JvmStatic
-    fun setEnabled(owner: Long, enabled: Boolean): Boolean = publisher.setEnabled(owner, enabled)
+    fun setEnabled(owner: Long, enabled: Boolean): Boolean =
+        (!enabled || (hasReceiver() && isSupported())) && publisher.setEnabled(owner, enabled)
 
-    @JvmStatic
-    fun setSong(owner: Long, id: String?, title: String?, artist: String?, durationMs: Long, document: String?): Boolean {
-        if (id == null || title == null || artist == null || !publisher.isEnabledOwner(owner)) return false
-        return publisher.setSong(owner, LyriconDocument.song(id, title, artist, durationMs, document))
+    fun isOwner(owner: Long): Boolean = publisher.isOwner(owner)
+
+    fun submitTrack(
+        owner: Long,
+        seq: Long,
+        id: String?,
+        title: String?,
+        artist: String?,
+        durationMs: Long,
+        document: String?,
+        offsetMs: Double,
+    ): Boolean {
+        if (seq < 0L || id == null || title == null || artist == null ||
+            !offsetMs.isFinite() || !publisher.isEnabledOwner(owner)
+        ) return false
+        return publisher.submitTrack(
+            owner,
+            seq,
+            LyriconTrackInput(id, title, artist, durationMs, document, offsetMs),
+        )
     }
 
-    @JvmStatic
-    fun clearSong(owner: Long): Boolean = publisher.setSong(owner, null)
+    fun clearTrack(owner: Long, seq: Long): Boolean =
+        if (seq < 0L) false else publisher.clearTrack(owner, seq)
 
-    @JvmStatic
-    fun setPlayback(owner: Long, playing: Boolean, positionMs: Long): Boolean =
-        publisher.setPlayback(owner, LyriconPlayback(playing, positionMs))
+    fun submitPlayback(owner: Long, seq: Long, playing: Boolean, positionMs: Long): Boolean =
+        if (seq < 0L) false else publisher.submitPlayback(owner, seq, LyriconPlayback(playing, positionMs))
 }
 
 /** No messenger or handler of its own. Only an explicit enable may acquire ownership. */
@@ -56,24 +90,51 @@ internal class LyriconMethods(private val context: Context) {
     }
 
     fun handle(call: MethodCall, result: MethodChannel.Result) {
+        if (!LyriconHost.isSupported()) {
+            detach()
+            when (call.method) {
+                "lyricon.isSupported", "lyricon.refreshEnvironment" -> result.success(false)
+                else -> unavailable(result)
+            }
+            return
+        }
         val accepted = when (call.method) {
-            "lyricon.isSupported" -> return result.success(LyriconHost.isSupported())
+            "lyricon.isSupported" -> return result.success(true)
+            "lyricon.refreshEnvironment" -> return LyriconHost.refreshAsync(context, result)
             "lyricon.setEnabled" -> {
                 val enabled = call.arguments as? Boolean ?: return invalid(result)
-                if (owner == 0L && enabled) owner = LyriconHost.attach(context)
-                if (!enabled && owner == 0L) true else LyriconHost.setEnabled(owner, enabled)
+                if (!enabled) {
+                    detach()
+                    true
+                } else {
+                    if (owner == 0L || !LyriconHost.isOwner(owner)) {
+                        owner = LyriconHost.attach(context)
+                    }
+                    owner != 0L && LyriconHost.setEnabled(owner, true)
+                }
             }
             "lyricon.setSong" -> {
                 if (!LyriconHost.publisher.isEnabledOwner(owner)) return unavailable(result)
                 val args = call.arguments
-                if (args == null) LyriconHost.clearSong(owner) else {
-                    val song = LyriconDocument.fromChannel(args) ?: return invalid(result)
-                    LyriconHost.publisher.setSong(owner, song)
+                if (args == null) {
+                    LyriconHost.clearTrack(owner, 0L)
+                } else {
+                    val map = args as? Map<*, *> ?: return invalid(result)
+                    if (map["clear"] == true) {
+                        val seq = LyriconPayload.seq(map["seq"]) ?: return invalid(result)
+                        LyriconHost.clearTrack(owner, seq)
+                    } else {
+                        val (track, seq) = LyriconDocument.trackInputFromChannel(args) ?: return invalid(result)
+                        LyriconHost.submitTrack(
+                            owner, seq, track.id, track.title, track.artist,
+                            track.durationMs, track.document, track.offsetMs,
+                        )
+                    }
                 }
             }
             "lyricon.setPlayback" -> {
-                val sample = LyriconPayload.playback(call.arguments) ?: return invalid(result)
-                LyriconHost.setPlayback(owner, sample.playing, sample.positionMs)
+                val (sample, seq) = LyriconPayload.playbackWithSeq(call.arguments) ?: return invalid(result)
+                LyriconHost.submitPlayback(owner, seq, sample.playing, sample.positionMs)
             }
             else -> return result.notImplemented()
         }

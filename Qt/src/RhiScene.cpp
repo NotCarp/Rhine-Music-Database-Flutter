@@ -23,6 +23,7 @@
 #include "render/ArchiveIndexDigits.h"
 #include "render/AndroidRenderPolicy.h"
 #include "render/CoverPrepBudget.h"
+#include "render/HudPaintStats.h"
 #include "render/SceneTaskRecovery.h"
 #include "render/HotPathProbe.h"
 #include "render/MaterialSlotKey.h"
@@ -33,7 +34,7 @@
 #include "render/VulkanResourceProbe.h"
 #include "render/VulkanResourcePolicy.h"
 #include "render/MemoryProbe.h"
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
 #include "fg/FgFrameTap.h"
 #endif
 #include "fg/FgCapability.h"
@@ -43,6 +44,7 @@
 #include "DiscLabelCache.h"
 #include "Engine.h"
 #include "Glyphs.h"
+#include "ProcessMetrics.h"
 #include <QDateTime>
 #include <QFile>
 #include <QJsonDocument>
@@ -103,7 +105,8 @@ struct Globals {
     QVector4D emissionColor;
     // x 表示法线图集位宽（1 为 RGBA8），y 表示俯瞰过渡，zw 为合成采样的有效纹理比例。
     QVector4D normalParams;
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+    QVector4D archiveHoverLight;
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
     PackedMatrix previousViewProjection;
     PackedMatrix currentViewProjection;
 #endif
@@ -114,18 +117,18 @@ struct Surface {
 struct Instance {
     PackedMatrix model;
     QVector4D state;
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
     // 上一帧模型矩阵：运动矢量随主渲染同一趟输出，不再需要第二趟几何。
     PackedMatrix previousModel;
 #endif
 };
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
-static_assert(sizeof(Globals) == 848);
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
+static_assert(sizeof(Globals) == 864);
 #else
-static_assert(sizeof(Globals) == 720);
+static_assert(sizeof(Globals) == 736);
 #endif
 static_assert(sizeof(Surface) == 128);
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
 static_assert(sizeof(Instance) == 144);
 #else
 static_assert(sizeof(Instance) == 80);
@@ -302,7 +305,7 @@ class Renderer {
     QString implementation = QStringLiteral("off");
     QRhiTexture *postColor = nullptr;
 #endif
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
     QJsonObject motionSelectedCell;
 #endif
 #ifndef Q_OS_DARWIN
@@ -424,6 +427,8 @@ class Renderer {
     /// 法线图集按文件字节数判定为 RGBA8；传给着色器决定是否乘回 4.0/0.25。
     bool normalAtlasRgba8 = false;
     Target color, target;
+    Target frostHorizontal, frostVertical;
+    bool needFrostPanel = false;
     QRhiResourceUpdateBatch *updates = nullptr;
     QHash<QString, QRhiGraphicsPipeline *> pipelines;
     QHash<QString, QRhiShaderResourceBindings *> pipelineLayouts;
@@ -439,7 +444,7 @@ class Renderer {
         quint64 used = 0;
     };
     QHash<int, BufferState> instances;
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
     // 运动矢量 MRT 所需的上一帧状态。
     //  previousInstanceMatrices：主路径，key = drawId<<32 | 实例 id，按稳定 id 精确配对；
     //    实例列表每帧都按相机距离重排，只有 id 能表达"同一条实例"。
@@ -485,7 +490,7 @@ class Renderer {
         return compactInstanceRequested && motionVectors == nullptr && !warpProbe;
 #endif
     }
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
     // 重投影插帧探针（RHINE_WARP_PROBE=1）：把当前场景颜色按运动矢量前推到 t 相位。
     // 与 FFX 插值不同，相位 t 可任意取（FFX 硬编码 0.5），且不需要第二趟几何。
     Target warp;
@@ -609,6 +614,10 @@ class Renderer {
     // 邮箱而不是 Renderer 成员，最后一个引用释放前内存一直有效，不会出现悬垂写。
     std::shared_ptr<CoverMailbox> mailbox = std::make_shared<CoverMailbox>();
     bool coverRetryPending = false;
+#ifdef Q_OS_IOS
+    bool fullHudPaint = false;
+    bool deferredForHud = false;
+#endif
     QHash<qint64, CoverPrepRequest> coverPrep;  // revision → 在途请求（同一 cacheKey 只发一次）
     QHash<QString, qint64> coverWanted;         // key → 该 key 想要的 revision
     QSet<qint64> coverSyncFallback;             // 预处理失败的 revision：改走同步路径
@@ -621,6 +630,7 @@ class Renderer {
     bool coverAsyncDisabled = false;  // 线程池拒绝过任务：此后一律同步
     // 离屏参考图只渲染一帧，没有后续帧能补齐封面和唱片脊。
     bool referenceRender = false;
+    SceneCameraData cameraData;
     // 每帧封面 mip 上传字节上限；0 表示不限。构造时读一次：运行期改环境变量没意义，
     // 也避免每帧 getenv。默认 8 MiB，一张 1024² 含 mip 约 5.6 MiB，正好放行一张大封面。
     qint64 uploadBudget = readUploadBudget();
@@ -1085,7 +1095,7 @@ class Renderer {
         if (focusedSpine >= 0) {
             tint = paper(focusedSpine);
         }
-        g.emissionColor = {tint.redF(), tint.greenF(), tint.blueF(), 1.f};
+        g.emissionColor = {tint.redF(), tint.greenF(), tint.blueF(), g.emissionColor.w()};
         glassNeighbors.resize(rack.ids.size());
         for (qsizetype i = 0; i < rack.ids.size(); ++i) {
             const int neighbor = glassNeighborSpines.at(i);
@@ -1644,7 +1654,7 @@ class Renderer {
         return buffer(QByteArray(reinterpret_cast<const char *>(vertices.data()), vertices.size() * 4),
                       QRhiBuffer::VertexBuffer);
     }
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
     Target makeTarget(QRhiTexture *texture, QRhiTexture *depth = nullptr, QRhiTexture *resolve = nullptr,
                       QRhiTexture *vectors = nullptr, bool discardDepth = false) {
 #else
@@ -1657,7 +1667,7 @@ class Renderer {
             if (resolve) {
                 attachment.setResolveTexture(resolve);
             }
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
             if (vectors) {
                 // 第二颜色附件：运动矢量与颜色同一趟栅格化输出。
                 desc.setColorAttachments({attachment, QRhiColorAttachment(vectors)});
@@ -2037,7 +2047,7 @@ class Renderer {
 #endif
 #ifdef Q_OS_DARWIN
         metalHistory.reset();
-#elif defined(Q_OS_LINUX)
+#elif defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
         // 走到这里说明颜色目标真的要重建（尺寸/采样数/AA 模式变了）：上一帧的 VP 与实例矩阵
         // 都对应旧目标，继续拿它们算重投影会在新目标的第一帧里得到完全错误的方向。
         // 早退分支在上面，所以静止画面不会每帧清表。
@@ -2057,7 +2067,7 @@ class Renderer {
         auto attachment =
             create(own(rhi->newTexture(QRhiTexture::RGBA16F, size, sampleCount, rtFlags), true));
         auto resolved = sampleCount > 1 ? texture(size, QRhiTexture::RGBA16F, rtFlags, true) : nullptr;
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
         // 运动矢量只在 wantMotion 时分配：off/fxaa/msaa 或 FG 关闭时少一张 RGBA16F，
         // 也少一遍第二附件的写出带宽。是否带第二个颜色附件由 motionVectors 指针表达：
         // 为空时 makeTarget 走单附件，pipeline() 据此选 surfaceNoMrt 变体（GL 只有一个
@@ -2070,6 +2080,8 @@ class Renderer {
 #else
         color = makeTarget(attachment, depth, resolved, !sizedDepthStore);
 #endif
+        frostHorizontal = {};
+        frostVertical = {};
         target = {};
         if (needsReadbackTarget) {
             // 读回目标固定为窗口尺寸：超采样只放大内部目标，合成通道按目标像素尺寸缩回。
@@ -2088,7 +2100,7 @@ class Renderer {
     }
     /** 从选中壳体的原生矩阵定位光源，并将场景参数复制到本分支的独立常量缓冲区。 */
     Globals globals(QJsonObject f, QPointF jitter) {
-        auto projection = matrix(f["projection"].toArray());
+        auto projection = cameraData.valid ? cameraData.projection : matrix(f["projection"].toArray());
         RhineRender::applyJitter(projection, jitter, size);
         const auto drawsForTheme = f["draws"].toArray();
         auto theme = drawsForTheme.isEmpty() ? 0.f : n(drawsForTheme.first().toObject(), "theme");
@@ -2123,14 +2135,16 @@ class Renderer {
             }
         }
         const float lightPower = hasEmitter && f["opticalLightEnabled"].toBool(true) ? 1.f : 0.f;
-        return {matrix(f["view"].toArray()),
+        const float panelOpacity =
+            f.contains("songPanelOpacity") ? std::clamp(n(f, "songPanelOpacity"), 0.f, 1.f) : 1.f;
+        return {cameraData.valid ? cameraData.view : matrix(f["view"].toArray()),
                 projection,
                 {},
                 {},
                 {},
                 {},
-                v4(vector(f["eye"])),
-                v4(vector(f["fogColor"])),
+                cameraData.valid ? v4(cameraData.eye) : v4(vector(f["eye"])),
+                cameraData.valid ? v4(cameraData.fogColor) : v4(vector(f["fogColor"])),
                 {n(f, "fogNear"), n(f, "fogFar"), n(f, "focus"), n(f, "aperture")},
                 {float(size.width()), float(size.height()), theme, f["viewer"].toBool() ? 1.f : 0.f},
                 {n(f, "near"), n(f, "far"), n(f, "detail"), f["reference"].toBool() ? 1.f : 0.f},
@@ -2141,9 +2155,10 @@ class Renderer {
                 emitter.inverted(),
                 // 查看封面页不再叠加原版像素，光照强度无需再压低，否则整页偏暗发平。
                 {lightPower, 1.f, 0.62f, lightPower * selectedGlow},
-                {1.f, 0.72f, 0.38f, 1.f},
+                {1.f, 0.72f, 0.38f, panelOpacity},
                 {normalAtlasRgba8 ? 1.f : 0.f, n(f, "archiveOverview"),
-                 float(sceneViewport.width()) / size.width(), float(sceneViewport.height()) / size.height()}};
+                 float(sceneViewport.width()) / size.width(), float(sceneViewport.height()) / size.height()},
+                v4(vector(f.value("archiveHoverLight")), f.value("glassCase").toBool() ? 1.f : 0.f)};
     }
     QVector3D dark(QString name) {
         static const QHash<QString, uint32_t> colors = {
@@ -2625,7 +2640,17 @@ class Renderer {
             uploadQueue.dequeue();
             ++droppedQueue;
         }
-        uploadPendingCovers();
+#ifdef Q_OS_IOS
+        // 仅错开一次。coverUploadPending 会唤醒下一帧，连续全屏绘制也不能饿死封面。
+        deferredForHud = fullHudPaint && !deferredForHud && !referenceRender && !uploadQueue.isEmpty();
+        if (deferredForHud) {
+            ++deferredFrames;
+            RhineRender::hudPaintStats().coverDeferrals.fetch_add(1, std::memory_order_relaxed);
+        } else
+#endif
+        {
+            uploadPendingCovers();
+        }
         reportCoverProbe();
     }
     /** 在途任务由工作线程完成后唤醒，只有待上传或待重试的成品需要立即再出一帧。 */
@@ -2958,7 +2983,7 @@ class Renderer {
      */
     RhineRender::MemorySample memorySample() const {
         RhineRender::MemorySample sample;
-        sample.rssBytes = RhineRender::residentBytes();
+        sample.rssBytes = readProcessMetrics().residentBytes;
         sample.heapBytes = RhineRender::heapInUseBytes();
         sample.labels = int(labels.size());
         sample.covers = int(covers.size());
@@ -3063,7 +3088,7 @@ class Renderer {
         auto p = own(rhi->newGraphicsPipeline(), true);
         ++pipelinesLive;
         const bool glassShader = glassAtlas != nullptr && (geo || kind == "finalFragment");
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
         // OpenGL 后端：场景目标只有一个 draw buffer，片元着色器不能声明 location=1 的第二个输出，
         // 否则驱动会丢弃整块 fragment 结果（实测 3D 层全黑）。Vulkan 走 MRT 单趟。
         const bool surfaceMrt = geo && motionVectors != nullptr &&
@@ -3073,14 +3098,14 @@ class Renderer {
 #endif
         p->setShaderStages({{QRhiShaderStage::Vertex,
                              shader(geo ? "geometry.vert" : "quad.vert", compact, geo && glassShader)},
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
                             {QRhiShaderStage::Fragment, shader(fragmentName + ".frag", compact, glassShader)}});
 #else
                             {QRhiShaderStage::Fragment, shader(kind + ".frag", false, glassShader)}});
 #endif
         if (geo) {
             QRhiVertexInputLayout layout;
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
             // stride 是 quint32，三目表达式里写 int 会被 Clang 的 -Wc++11-narrowing 当错误（GCC 只警告）。
             layout.setBindings({{32}, {compact ? 80u : 144u, QRhiVertexInputBinding::PerInstance}});
 #else
@@ -3095,7 +3120,7 @@ class Renderer {
                 {1, 5, QRhiVertexInputAttribute::Float4, 32},
                 {1, 6, QRhiVertexInputAttribute::Float4, 48},
                 {1, 7, QRhiVertexInputAttribute::Float4, 64}};
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
             // E05a：紧凑变体只声明到 state（location 7），previousModel 整段没有。
             if (!compact) {
                 attributes.append({{1, 8, QRhiVertexInputAttribute::Float4, 80},
@@ -3124,7 +3149,7 @@ class Renderer {
             b.srcAlpha = QRhiGraphicsPipeline::One;
             b.dstAlpha = QRhiGraphicsPipeline::OneMinusSrcAlpha;
         }
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
         // MRT：场景目标除颜色外还挂着运动矢量附件，必须为**每个**颜色附件声明 blend。
         // 只声明一个时 location=1 的写出会被静默丢弃（表现为运动矢量恒为 0）。
 #ifdef Q_OS_DARWIN
@@ -3174,6 +3199,13 @@ class Renderer {
             } else if (kind != "clearMotion") {
                 values.push_back(QRhiShaderResourceBinding::sampledTexture(
                     2, QRhiShaderResourceBinding::FragmentStage, color.texture, linear));
+                if (kind == "finalFragment") {
+                    // 玻璃与光学两份最终合成片元着色器都静态声明 binding 3（frostedColor）。
+                    // 布局 SRB 缺少它会令 D3D12 创建 PSO 返回 E_INVALIDARG；这里只放有效纹理占位，
+                    // 实际绘制仍由 finalKey 对应的 postBindings 绑定 finalSource 与 frostedSource。
+                    values.push_back(QRhiShaderResourceBinding::sampledTexture(
+                        3, QRhiShaderResourceBinding::FragmentStage, color.texture, linear));
+                }
             }
             layout->setBindings(values.begin(), values.end());
             create(layout);
@@ -3330,7 +3362,7 @@ class Renderer {
         static const SceneDrawData none;
         const auto nativeFound = nativeBuffers.constFind(drawId);
         const SceneDrawData &native = nativeFound != nativeBuffers.constEnd() ? *nativeFound : none;
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
         // 探针开关只读一次环境变量；默认关闭时下面的计数分支整段是死代码（零成本）。
         static const bool motionProbe = qEnvironmentVariableIntValue("RHINE_MOTION_PROBE") == 1;
         const auto ids = compactInstances ? QVector<quint32>{}
@@ -3383,7 +3415,7 @@ class Renderer {
             const float clarity = instanceClarity(drawId, i, baseClarity);
             value.state = {quality, clarity, instanceTheme(drawId, i, theme),
                            instanceMode(drawId, theme, detailFade)};
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
             value.previousModel = PackedMatrix();
             bool paired = false;
             // E05a：紧凑管线没有任何历史消费者，配对（哈希查找 + 整块拷贝）纯属白做。
@@ -4018,7 +4050,7 @@ class Renderer {
     // 重投影探针（warpFrame）依赖 MRT 产出的运动矢量，而 motionVectors / warp 等成员只在
     // Linux 声明，所以这一整段仍归 Linux 分支；geometry() 的闭合 } 已经提到上面，
     // #ifdef 只圈住 warpFrame，别再让它跨进 geometry() 体内（非 Linux 会连带编译不过）。
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
     /** 重投影中间帧探针：用主渲染 MRT 产出的运动矢量把当前场景颜色前推到 t 相位，
      *  零额外几何、相位可任意取，用来评估自研 4 倍插帧的成本与画面质量。 */
     /** 重投影中间帧：用主渲染 MRT 产出的运动矢量把当前场景颜色回看到 t 相位，
@@ -4071,6 +4103,67 @@ class Renderer {
         cb->endPass();
     }
 #endif
+    /**
+     * 紧凑竖屏歌曲控制面板使用 1/4 分辨率两趟可分离高斯模糊预过滤场景纹理。
+     * 不需要磨砂面板的帧直接返回原纹理，不分配中间目标也不增加渲染通道。
+     */
+    QRhiTexture *updateFrostBlur(QRhiCommandBuffer *cb, QRhiTexture *source) {
+        if (!needFrostPanel || !source || size.isEmpty()) {
+            return source;
+        }
+        const QSize frostSize(std::max(1, size.width() / 4), std::max(1, size.height() / 4));
+        if (!frostHorizontal.texture || frostHorizontal.texture->pixelSize() != frostSize) {
+            const QRhiTexture::Flags rtFlags = QRhiTexture::RenderTarget;
+            frostHorizontal =
+                makeTarget(texture(frostSize, QRhiTexture::RGBA16F, rtFlags, true));
+            frostVertical =
+                makeTarget(texture(frostSize, QRhiTexture::RGBA16F, rtFlags, true));
+        }
+        const auto stages =
+            QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage;
+        const auto bindTexture = [&](const QString &key, QRhiTexture *input) {
+            auto &binding = postBindings[key];
+            if (!binding) {
+                binding = bindings(
+                    {QRhiShaderResourceBinding::uniformBuffer(0, stages, globalBuffer),
+                     QRhiShaderResourceBinding::sampledTexture(2, QRhiShaderResourceBinding::FragmentStage,
+                                                               input, linear)});
+            }
+            return binding;
+        };
+        auto *downsampleBinding =
+            bindTexture(QStringLiteral("frostD/%1").arg(quintptr(source)), source);
+        cb->beginPass(frostVertical.rt, Qt::black, {1, 0});
+        cb->setGraphicsPipeline(pipeline("frostDownsample", downsampleBinding, frostVertical.rp));
+        cb->setShaderResources(downsampleBinding);
+        cb->setViewport({0, 0, float(frostSize.width()), float(frostSize.height())});
+        cb->draw(3);
+        ++drawCalls;
+        cb->endPass();
+
+        auto *horizontalBinding =
+            bindTexture(QStringLiteral("frostH/%1").arg(quintptr(frostVertical.texture)),
+                        frostVertical.texture);
+        cb->beginPass(frostHorizontal.rt, Qt::black, {1, 0});
+        cb->setGraphicsPipeline(pipeline("frostHorizontal", horizontalBinding, frostHorizontal.rp));
+        cb->setShaderResources(horizontalBinding);
+        cb->setViewport({0, 0, float(frostSize.width()), float(frostSize.height())});
+        cb->draw(3);
+        ++drawCalls;
+        cb->endPass();
+
+        auto *verticalBinding =
+            bindTexture(QStringLiteral("frostV/%1").arg(quintptr(frostHorizontal.texture)),
+                        frostHorizontal.texture);
+        cb->beginPass(frostVertical.rt, Qt::black, {1, 0});
+        cb->setGraphicsPipeline(pipeline("frostVertical", verticalBinding, frostVertical.rp));
+        cb->setShaderResources(verticalBinding);
+        cb->setViewport({0, 0, float(frostSize.width()), float(frostSize.height())});
+        cb->draw(3);
+        ++drawCalls;
+        cb->endPass();
+        return frostVertical.texture;
+    }
     void composite(QRhiCommandBuffer *cb, QRhiRenderTarget *destination) {
 #ifndef Q_OS_DARWIN
         auto finalDestination = destination;
@@ -4119,46 +4212,23 @@ class Renderer {
             postColor = sceneColor;
         }
 #endif
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
 #ifdef Q_OS_DARWIN
-        auto &binding = postBindings["final/" + QString::number(quintptr(sceneColor))];
+        QRhiTexture *finalSource = sceneColor;
 #else
         // RHINE_WARP_SHOW=1 时最终合成改读重投影结果，用于肉眼判断拉丝。
         const bool showWarp = !croppedViewport && qEnvironmentVariableIsSet("RHINE_WARP_SHOW") &&
                               warp.texture && qEnvironmentVariableIsSet("RHINE_WARP_PROBE");
-        auto &binding = postBindings[showWarp
-                                         ? "final/warp/" + QString::number(quintptr(warp.texture))
-                                         : QStringLiteral("final")];
+        QRhiTexture *finalSource = showWarp ? warp.texture : color.texture;
 #endif
 #else
 #ifdef Q_OS_DARWIN
-        auto &binding = postBindings["final/" + QString::number(quintptr(sceneColor))];
+        QRhiTexture *finalSource = sceneColor;
 #else
-        auto &binding = postBindings["final"];
+        QRhiTexture *finalSource = color.texture;
 #endif
 #endif
-        if (!binding) {
-            const auto stages =
-                QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage;
-            binding = bindings(
-                {QRhiShaderResourceBinding::uniformBuffer(0, stages, globalBuffer),
-                 QRhiShaderResourceBinding::sampledTexture(2, QRhiShaderResourceBinding::FragmentStage,
-#ifdef Q_OS_LINUX
-#ifdef Q_OS_DARWIN
-                                                           sceneColor,
-#else
-                                                           showWarp ? warp.texture : color.texture,
-#endif
-#else
-#ifdef Q_OS_DARWIN
-                                                           sceneColor,
-#else
-                                                           color.texture,
-#endif
-#endif
-                                                           linear)});
-        }
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
 #ifndef Q_OS_DARWIN
         // 探针：最终合成前先产出一张重投影中间帧（默认关闭，RHINE_WARP_PROBE=1 才走）。
         if (!croppedViewport) {
@@ -4166,6 +4236,21 @@ class Renderer {
         }
 #endif
 #endif
+        QRhiTexture *frostedSource = updateFrostBlur(cb, finalSource);
+        const QString finalKey = QStringLiteral("final/%1/%2")
+                                     .arg(quintptr(finalSource))
+                                     .arg(quintptr(frostedSource));
+        auto &binding = postBindings[finalKey];
+        if (!binding) {
+            const auto stages =
+                QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage;
+            binding = bindings(
+                {QRhiShaderResourceBinding::uniformBuffer(0, stages, globalBuffer),
+                 QRhiShaderResourceBinding::sampledTexture(2, QRhiShaderResourceBinding::FragmentStage,
+                                                           finalSource, linear),
+                 QRhiShaderResourceBinding::sampledTexture(3, QRhiShaderResourceBinding::FragmentStage,
+                                                           frostedSource, linear)});
+        }
         cb->beginPass(destination, Qt::black, {1, 0});
         cb->setGraphicsPipeline(pipeline("finalFragment", binding, destination->renderPassDescriptor()));
         cb->setShaderResources(binding);
@@ -4179,7 +4264,7 @@ class Renderer {
             postProcess->resolve(cb, finalDestination, motionInputs);
         }
 #endif
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
     }
     /** 主渲染已经输出运动矢量，这里只把本帧输入交给 FG 宿主（不再有第二趟几何）。 */
     void publishMotionInputs(const QJsonObject &frame) {
@@ -4194,7 +4279,8 @@ class Renderer {
         inputs.reset = frame["temporalReset"].toBool();
         inputs.frameTimeMs = frameClock.isValid() ? float(frameClock.nsecsElapsed()) / 1e6f : 16.6667f;
         frameClock.start();
-        const auto projection = matrix(frame["projection"].toArray());
+        const auto projection =
+            cameraData.valid ? cameraData.projection : matrix(frame["projection"].toArray());
         const float c = projection(2, 2);
         const float translation = projection(2, 3);
         if (std::abs(c - 1.f) > 1e-6f && std::abs(c + 1.f) > 1e-6f) {
@@ -4263,6 +4349,7 @@ class Renderer {
         static const bool traceCpu = qEnvironmentVariableIntValue("RHINE_SCENE_CPU_TRACE") > 0;
         QElapsedTimer traceClock;
         qint64 traceLast = 0;
+        double resourceUpdateMs = 0.;
         if (traceCpu) {
             traceClock.start();
         }
@@ -4276,7 +4363,7 @@ class Renderer {
         const auto initialPipelines = pipelinesLive;
         const auto initialPool = instancePool.buffer;
         transient.clear();
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
         motionSelectedCell = frame["stats"].toObject()["selectedCell"].toObject();
 #endif
         if (qEnvironmentVariableIsSet("RHINE_DEBUG_DRAWS")) {
@@ -4299,7 +4386,7 @@ class Renderer {
 #ifdef Q_OS_DARWIN
         temporalFrame = frame;
 #endif
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
         QElapsedTimer dbgPre;
         dbgPre.start();
 #endif
@@ -4308,7 +4395,7 @@ class Renderer {
             postProcess->prepare(size, viewSize, frame);
         }
 #endif
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
         const double dbgPostMs = double(dbgPre.nsecsElapsed()) / 1e6;
         dbgPre.restart();
 #endif
@@ -4323,7 +4410,7 @@ class Renderer {
 #else
         [[maybe_unused]] constexpr bool idleMotionWork = false;
 #endif
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
         // 速度用未抖动 VP（光栅位置仍带抖动），口径与 motion.vert 一致。
 #ifdef Q_OS_DARWIN
         if (frame["temporalReset"].toBool()) {
@@ -4336,7 +4423,9 @@ class Renderer {
             motionHistoryValid = false;
         }
 #endif
-        const auto unjitteredVp = matrix(frame["projection"].toArray()) * matrix(frame["view"].toArray());
+        const auto unjitteredVp =
+            cameraData.valid ? (cameraData.projection * cameraData.view)
+                             : (matrix(frame["projection"].toArray()) * matrix(frame["view"].toArray()));
         if (!idleMotionWork) {
             g.currentViewProjection = PackedMatrix(unjitteredVp);
 #ifdef Q_OS_DARWIN
@@ -4404,7 +4493,7 @@ class Renderer {
         pruneCoverDemands();
         drainCoverPrep();
         const double coversMs = markCpu();
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
         const double dbgTexMs = double(dbgPre.nsecsElapsed()) / 1e6;
         dbgPre.restart();
 #endif
@@ -4431,7 +4520,7 @@ class Renderer {
             updates->updateDynamicBuffer(globalBuffer, 0, sizeof(g), &g);
         }
         auto draws = musicDraws(frame);
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
         // C01：把"改写 draw 对象（musicDraws）"和"装配成 Draw（prepare）"分开计时。
         // 混在一起时无法判断返回路径变慢是 draw 数变多，还是单项成本变高。
         const double dbgMusicMs = double(dbgPre.nsecsElapsed()) / 1e6;
@@ -4455,7 +4544,7 @@ class Renderer {
         // 不再由调用方在 prepare 外面包一层（那层包在 ensureMaterialArena 之前）。
         auto data = prepare(draws, mode == "detail" || mode == "boot");
         const double prepareMs = markCpu();
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
         const double dbgListMs = double(dbgPre.nsecsElapsed()) / 1e6;
         int dbgInstances = 0;
         for (const auto &entry : data) {
@@ -4513,7 +4602,7 @@ class Renderer {
             }
         }
         const auto sort = [](auto &draws) {
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
             if (draws.size() < 2) {
                 return;
             }
@@ -4536,7 +4625,7 @@ class Renderer {
                 return first.data["order"].toInt() < second.data["order"].toInt();
 #endif
             });
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
             QList<Draw> sorted;
             sorted.reserve(draws.size());
             for (int index : order) {
@@ -4561,11 +4650,26 @@ class Renderer {
         // E03：两个列表一起规划、一次扩容、一次提交镜像；游标每帧归零，偏移不与上一帧复用。
         poolInstances(opaque, transparent);
         const double batchMs = markCpu();
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
         const QRhiBuffer *arenaBuffer = nullptr;
 #endif
+        auto &stats = RhineRender::hudPaintStats();
+        const bool capture = stats.measurePaintDuration.load(std::memory_order_relaxed);
+        QElapsedTimer updateTimer;
+        if (traceCpu || capture) {
+            updateTimer.start();
+        }
         submitResourceUpdates(cb);
-        const auto background = vector(frame["background"]);
+        if (updateTimer.isValid()) {
+            const quint64 ns = updateTimer.nsecsElapsed();
+            resourceUpdateMs = double(ns) / 1e6;
+            if (capture) {
+                auto peak = stats.resourceUpdatePeakNs.load(std::memory_order_relaxed);
+                while (ns > peak && !stats.resourceUpdatePeakNs.compare_exchange_weak(
+                                        peak, ns, std::memory_order_relaxed)) {}
+            }
+        }
+        const auto background = cameraData.valid ? cameraData.background : vector(frame["background"]);
         if (vkProbe) {
             ++vkWindow.passes;
             // D04：按本次目标实际的 store 策略记账，不再假设"总是保留"。
@@ -4594,7 +4698,7 @@ class Renderer {
         }
 #endif
 
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
         const double dbgBuildMs = double(dbgClock.nsecsElapsed()) / 1e6;
         QElapsedTimer dbgRecordClock;
         dbgRecordClock.start();
@@ -4602,7 +4706,7 @@ class Renderer {
         const double beginPassMs = markCpu();
         geometry(cb, opaque, color.rp);
         geometry(cb, transparent, color.rp);
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
         dbgPostSum += dbgPostMs;
         dbgTexSum += dbgTexMs;
         dbgListSum += dbgListMs;
@@ -4666,10 +4770,12 @@ class Renderer {
                 transforms.ids = RhineRender::motionInstanceIds(draw.data, nativeIds, motionSelectedCell);
                 currentTransforms.insert(drawId, std::move(transforms));
             }
-            metalHistory.commit(currentTransforms, matrix(frame["view"].toArray()),
-                                matrix(frame["projection"].toArray()));
+            metalHistory.commit(currentTransforms,
+                                cameraData.valid ? cameraData.view : matrix(frame["view"].toArray()),
+                                cameraData.valid ? cameraData.projection
+                                                 : matrix(frame["projection"].toArray()));
         }
-#elif defined(Q_OS_LINUX)
+#elif defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
         // 运动矢量已随主渲染输出（MRT），这里只发布输入并保存上一帧状态。
         if (croppedViewport) {
             RhineFg::publish({});
@@ -4724,14 +4830,18 @@ class Renderer {
             velocityPass(cb, data, frame, jitter);
         }
 #endif
+        const float panelOpacity =
+            frame.contains("songPanelOpacity") ? std::clamp(n(frame, "songPanelOpacity"), 0.f, 1.f) : 1.f;
+        needFrostPanel = frame["mobileHud"].toBool() && n(frame, "songPanelTop") > 0.f && panelOpacity > 0.001f;
         composite(cb, finalTarget ? finalTarget : target.rt);
         const double compositeMs = markCpu();
         if (traceCpu && traceLast >= 7'000'000) {
-            qInfo("scene_cpu epoch=%lld frame=%d total=%.3f setup=%.3f covers=%.3f labels=%.3f "
+            qInfo("scene_cpu epoch=%lld frame=%d total=%.3f setup=%.3f covers=%.3f uploadSubmit=%.3f labels=%.3f "
                   "spines=%.3f prepare=%.3f batch=%.3f begin=%.3f geometry=%.3f end=%.3f composite=%.3f "
                   "pipelines=%lld poolChanged=%d draws=%lld overview=%.4f",
                   static_cast<long long>(QDateTime::currentMSecsSinceEpoch()), frameIndex, traceLast / 1e6,
-                  setupMs, coversMs, archiveLabelsMs, archiveSpinesMs, prepareMs, batchMs, beginPassMs,
+                  setupMs, coversMs, resourceUpdateMs, archiveLabelsMs, archiveSpinesMs, prepareMs, batchMs,
+                  beginPassMs,
                   geometryMs, endPassMs, compositeMs, static_cast<long long>(pipelinesLive) -
                       static_cast<long long>(initialPipelines),
                   int(initialPool != instancePool.buffer), static_cast<long long>(data.size()),
@@ -4768,6 +4878,7 @@ class ItemRenderer : public QQuickRhiItemRenderer {
 #endif
     std::unique_ptr<Renderer> renderer;
     QJsonObject frame, item;
+    SceneCameraData cameraData;
     SceneDrawBuffers buffers;
     Engine::MusicTextures musicTextures;
     QList<QJsonObject> labelNeighbors;
@@ -4861,6 +4972,7 @@ class ItemRenderer : public QQuickRhiItemRenderer {
                                                             scene->lightingEnabled()};
             if (!RhineRender::sceneSyncReusable(cachedSync, signature)) {
                 frame = engine->frame();
+                cameraData = engine->cameraData();
                 frame["opticalLightEnabled"] = signature.lighting;
                 frame["geometryRevision"] = double(signature.geometryRevision);
                 buffers = engine->drawBuffers();
@@ -5058,6 +5170,7 @@ class ItemRenderer : public QQuickRhiItemRenderer {
             const int slot = presentation->reserveSource(
                 renderer->settings.renderSize(renderTarget()->pixelSize()), cachedSync.revision);
             renderedReal = slot >= 0;
+            renderer->cameraData = cameraData;
             if (renderedReal) {
                 renderer->render(cb, submitted, renderTarget()->pixelSize(), item, cover, realTarget,
                                  musicTextures);
@@ -5079,6 +5192,7 @@ class ItemRenderer : public QQuickRhiItemRenderer {
             renderedReal = !reuseReal;
             if (renderedReal) {
                 auto realTarget = presentation->realTarget(renderTarget(), renderer->settings.revision);
+                renderer->cameraData = cameraData;
                 renderer->render(cb, submitted, renderTarget()->pixelSize(), item, cover, realTarget,
                                  musicTextures);
                 static const bool linkScaler = qEnvironmentVariable("RHINE_METAL_FG_LINK_SCALER") == "on";
@@ -5102,6 +5216,7 @@ class ItemRenderer : public QQuickRhiItemRenderer {
                     presentation->suspend();
                 }
             }
+            renderer->cameraData = cameraData;
             renderer->render(cb, submitted, renderTarget()->pixelSize(), item, cover, renderTarget(),
                              musicTextures);
         }
@@ -5109,6 +5224,10 @@ class ItemRenderer : public QQuickRhiItemRenderer {
             backend->recordGeometryFrame(cachedSync.geometryRevision);
         }
 #else
+        renderer->cameraData = cameraData;
+#ifdef Q_OS_IOS
+        renderer->fullHudPaint = backend->fullHudPaintThisFrame;
+#endif
         renderer->render(cb, frame, renderTarget()->pixelSize(), item, cover, renderTarget(), musicTextures);
 #ifdef Q_OS_IOS
         backend->recordGeometryFrame(cachedSync.geometryRevision);

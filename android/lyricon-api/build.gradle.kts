@@ -52,8 +52,12 @@ kotlin {
 
 dependencies {
     api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
+    // Match androidx.datastore's coroutines version (1.9.0) already on :app runtimeClasspath.
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-    implementation("androidx.core:core-ktx:1.19.1")
-    implementation("androidx.appcompat:appcompat-resources:1.8.0")
-    testImplementation("junit:junit:4.13.2")
+    // Use the same Core KTX catalog entry as :media-kit-core.
+    implementation(libs.androidx.core.ktx)
+    // Match androidx.preference's appcompat version (1.1.0) already pulled by :shared_preferences_android,
+    // avoiding an atomic-group bump to appcompat 1.8.0 / savedstate 1.4.0.
+    implementation("androidx.appcompat:appcompat-resources:1.1.0")
+    testImplementation(libs.junit)
 }

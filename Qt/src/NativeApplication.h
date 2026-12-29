@@ -9,13 +9,25 @@ class NativeApplication : public QObject {
                       QObject *parent = nullptr);
     void initialize();
     void setStartupScenePrepared();
-    QJsonObject sessionState() const;
+    QJsonObject sessionState(bool includePlaybackState = false) const;
     bool restoreSessionState(const QJsonObject &saved);
     void saveSession();
     void saveSessionSync();
-    QJsonObject step(double time, double width, bool reuseScene = false, double windowWidth = 393.);
+    void saveSessionOnExit();
+    struct StepResult {
+        bool ok = false;
+        QJsonArray commands;
+        QJsonObject state;
+        QJsonObject current;
+        QString cover;
+    };
+    StepResult stepFast(double time, double width, bool reuseScene = false, double windowWidth = 393.,
+                        double trailingInset = 0.);
+    QJsonObject step(double time, double width, bool reuseScene = false, double windowWidth = 393.,
+                     double trailingInset = 0.);
     void poll(double time, bool force = false);
     void mediaAction(QString action);
+    bool draggingRail() const { return m_railDrag != 0; }
     void pointer(QString type, double x, double y);
     MusicLibrary music;
     GlobalShortcuts shortcuts;
@@ -48,7 +60,7 @@ class NativeApplication : public QObject {
     void completeProtectedStartup();
     void traceProtectedStartup(const char *event) const;
     void finishStartup();
+    void writeSession(bool includePlaybackState, bool synchronous);
     QString m_startupDetailKey;
-    QByteArray m_lastSavedSession;
     void playViewerTransition(bool wasVisible);
 };

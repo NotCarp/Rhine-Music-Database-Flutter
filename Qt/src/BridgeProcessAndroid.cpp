@@ -127,8 +127,16 @@ class NodeRuntime : public QObject {
         const auto secret = token.toUtf8();
         // Node 要求 argv 位于同一可写缓冲区，且生命周期覆盖整个运行时（node_start 直到
         // 进程结束才返回），所以参数跟着线程走，不能是 launch() 的局部变量。
+        // HarmonyOS 应用沙箱禁止 V8 JIT 的 RWX 页，并可能以 SIGSYS 拒绝
+        // io_uring；--jitless 与 UV_USE_IO_URING=0 仅在 OHOS 启用。
+#ifdef Q_OS_HARMONY
+        qputenv("UV_USE_IO_URING", "0");
+        auto *start = new NodeThreadStart{
+            this, QByteArray(QByteArray("node\0--jitless\0", 15) + script + '\0' + port + '\0' + secret + '\0')};
+#else
         auto *start = new NodeThreadStart{
             this, QByteArray(QByteArray("node\0", 5) + script + '\0' + port + '\0' + secret + '\0')};
+#endif
         // V8 的默认线程栈在 Android 上不够用（原生 pthread 默认只有 1 MB），
         // 必须显式给足，否则会在首次 GC 或深度解析时栈溢出。
         pthread_attr_t attributes;
@@ -159,17 +167,23 @@ class NodeRuntime : public QObject {
 /** Node 运行时的入口线程：node_start 内部就是 Node 的事件循环，返回即运行时结束。 */
 void *nodeThreadMain(void *context) {
     auto *start = static_cast<NodeThreadStart *>(context);
-    char *values[5]{};
+    char *values[6]{};
     char *cursor = start->arguments.data();
-    for (int index = 0; index < 4; ++index) {
+#ifdef Q_OS_HARMONY
+    constexpr int argumentCount = 5;
+#else
+    constexpr int argumentCount = 4;
+#endif
+    for (int index = 0; index < argumentCount; ++index) {
         values[index] = cursor;
         cursor += std::strlen(cursor) + 1;
     }
     auto *runtime = start->runtime;
     // 退出码与脚本路径是设备上唯一的失败线索：没有控制台，node 的报错只能靠 logcat。
-    const auto code = node::Start(4, values);
+    const auto code = node::Start(argumentCount, values);
     runtime->exited = true;
-    qWarning().noquote() << "node runtime exited, code" << code << "script" << QByteArray(values[1]);
+    qWarning().noquote() << "node runtime exited, code" << code << "script"
+                         << QByteArray(values[argumentCount - 3]);
     QMetaObject::invokeMethod(runtime, [runtime] {
         if (runtime->owner) {
             runtime->owner->accept({{"type", "runtime-error"}});

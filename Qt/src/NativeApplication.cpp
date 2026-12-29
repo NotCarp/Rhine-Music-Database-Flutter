@@ -307,9 +307,7 @@ void NativeApplication::initialize() {
         QFile file(AppStorage::dataDirectory() + "/session.json");
         if (file.open(QIODevice::ReadOnly) && file.size() <= 64 * 1024 * 1024) {
             const auto raw = file.readAll();
-            if (restoreSessionState(QJsonDocument::fromJson(raw).object())) {
-                m_lastSavedSession = raw;
-            }
+            restoreSessionState(QJsonDocument::fromJson(raw).object());
         }
     }
     if (music.directory && !music.archiveViewing()) {
@@ -339,6 +337,19 @@ void NativeApplication::initialize() {
         // 启动时只检测并标记更新，插件代码仍由用户在插件管理器中确认安装。
         m_host->checkPluginUpdates();
     }
+#ifdef RHINE_MUSICKIT
+    // 切回前台时复查 Apple Music 授权、订阅状态与外部歌单变更（iOS 与 macOS 商店版共用）。
+    connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+        if (state == Qt::ApplicationActive && !music.uid.isEmpty()) {
+            if (!m_host->authenticated()) {
+                music.logout();
+            } else {
+                music.refreshAccountFeatures();
+                music.refreshApplePlaylists(false);
+            }
+        }
+    });
+#endif
 #if RHINE_MOBILE
     // 移动端上滑关闭会直接收到 SIGKILL，aboutToQuit 不会触发；
     // 仅在切歌与失活/退后台时落盘，避免周期定时器在静止时反复写盘。
@@ -365,15 +376,16 @@ void NativeApplication::initialize() {
     });
 #endif
 }
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
 // RHINE_STEP_PROBE=1：拆开 app->step 内部（场景采样 / HUD 绘制 / 观察与返回对象构建）。
 static double nacSampleSum = 0, nacObserveSum = 0, nacDrawSum = 0, nacRestSum = 0;
 static double nacSampleMax = 0, nacObserveMax = 0, nacDrawMax = 0, nacRestMax = 0;
 static int nacFrames = 0;
 
 #endif
-QJsonObject NativeApplication::step(double time, double width, bool reuseScene, double windowWidth) {
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+NativeApplication::StepResult NativeApplication::stepFast(double time, double width, bool reuseScene,
+                                                           double windowWidth, double trailingInset) {
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
     const bool nacProbe = qEnvironmentVariableIntValue("RHINE_STEP_PROBE") == 1;
     QElapsedTimer nacTimer;
     nacTimer.start();
@@ -401,14 +413,14 @@ QJsonObject NativeApplication::step(double time, double width, bool reuseScene, 
         reuseScene = false;
     }
     const auto frame = reuseScene ? music.frame : m_scene->sample(time, true, music.current.value("kind") == "song");
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
     const double nacSampleMs = double(nacTimer.nsecsElapsed()) / 1e6;
 #endif
     if (frame.isEmpty()) {
         return {};
     }
     music.frame = frame;
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
     QElapsedTimer nacObserveClock;
     nacObserveClock.start();
 #endif
@@ -418,35 +430,31 @@ QJsonObject NativeApplication::step(double time, double width, bool reuseScene, 
     if (hud.tab != "overview" && music.wantsSongDetails && frame["mode"] == "detail") {
         music.sameAlbum();
     }
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
     const double nacObserveEnd = double(nacTimer.nsecsElapsed()) / 1e6;
 #endif
     QElapsedTimer drawClock;
     if (m_scene->isProfiling()) {
         drawClock.start();
     }
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
     if (nacProbe && !drawClock.isValid()) {
         drawClock.start();
     }
 #endif
-    hud.draw(frame, width, time, windowWidth);
+    hud.draw(frame, width, time, windowWidth, trailingInset);
     // 下一帧采样时生效：竖屏选择专辑页的 3D 文字层不越过列表顶部。
     m_scene->setArchiveTextClip(hud.archiveTextClip());
     const double drawMs = drawClock.isValid() ? drawClock.nsecsElapsed() / 1e6 : 0;
     if (m_scene->isProfiling()) {
         m_scene->timings.hudDrawMs = drawMs;
     }
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
     const double nacDrawEnd = double(nacTimer.nsecsElapsed()) / 1e6;
     RhineRender::hotPathWindow().frames.fetch_add(1);
 
-    // 返回对象的构建会把 hud.commands 等大对象整份拷进新 QJsonObject，单独计时。
-    QJsonObject nacResult{{"commands", hud.commands},
-                          {"hits", hud.hits},
-                          {"state", hud.state()},
-                          {"current", music.current},
-                          {"cover", music.coverImage}};
+    // 返回结构体避免每帧构建 QJsonObject 和拷贝 hud.hits。
+    StepResult nacResult{true, hud.commands, hud.state(), music.current, music.coverImage};
     if (nacProbe) {
         const double nacTotal = double(nacTimer.nsecsElapsed()) / 1e6;
         const double nacObserveMs = nacObserveEnd - nacSampleMs;
@@ -482,12 +490,21 @@ QJsonObject NativeApplication::step(double time, double width, bool reuseScene, 
     }
     return nacResult;
 #else
-    return {{"commands", hud.commands},
-            {"hits", hud.hits},
-            {"state", hud.state()},
-            {"current", music.current},
-            {"cover", music.coverImage}};
+    return {true, hud.commands, hud.state(), music.current, music.coverImage};
 #endif
+}
+
+QJsonObject NativeApplication::step(double time, double width, bool reuseScene, double windowWidth,
+                                    double trailingInset) {
+    const auto result = stepFast(time, width, reuseScene, windowWidth, trailingInset);
+    if (!result.ok) {
+        return {};
+    }
+    return {{"commands", result.commands},
+            {"hits", hud.hits},
+            {"state", result.state},
+            {"current", result.current},
+            {"cover", result.cover}};
 }
 void NativeApplication::poll(double time, bool force) {
     music.player.tick(time, force);
@@ -495,29 +512,33 @@ void NativeApplication::poll(double time, bool force) {
 void NativeApplication::mediaAction(QString action) {
     // 系统媒体控件的动作用字节面语义直达播放器：hud.action 的场景分派依赖交互帧，
     // 后台没有帧；且 hud 的 player:seek 是播放栏像素语义（值/20），不适用于会话回调。
+    static const QString seekPrefix = QStringLiteral("rhine.media.SEEK:");
     if (action == "resume" || action == "pause") {
         music.player.setPaused(action == "pause");
     } else if (action == "next" || action == "prev") {
         music.player.next(action == "next" ? 1 : -1);
+    } else if (action == "stop") {
+        music.player.stop();
+    } else if (action.startsWith("mode:")) {
+        const QString mode = action.mid(5);
+        if (mode == "shuffle:off") {
+            music.player.setMode(QStringLiteral("all"));
+        } else if (mode == "off" || mode == "all" || mode == "one" || mode == "shuffle") {
+            music.player.setMode(mode);
+        }
+    } else if (action.startsWith(seekPrefix)) {
+        const qint64 targetMs = action.mid(seekPrefix.size()).toLongLong();
+        const double duration = music.player.state.value("duration").toDouble();
+        if (targetMs >= 0 && duration > 0) {
+            music.player.seek(std::clamp(double(targetMs) / duration, 0., 1.));
+        }
     } else {
         hud.action("player:" + action);
     }
 }
 
 QRectF NativeApplication::railThumb(int drag) const {
-    if (drag == 1) {
-        return hud.queueScrollThumb();
-    }
-    if (drag == 2) {
-        return hud.commentsScrollThumb();
-    }
-    if (drag == 3) {
-        return hud.albumScrollThumb();
-    }
-    if (drag == 4) {
-        return hud.bodyScrollThumb();
-    }
-    return drag == 5 ? hud.cardScrollThumb() : QRectF();
+    return hud.railThumbRect(drag);
 }
 
 /** 按在滑块上只记抓取偏移，指针移动后才滚动；按在轨道上才立刻跳到该处。 */
@@ -532,18 +553,7 @@ void NativeApplication::beginRailDrag(double y) {
 }
 
 void NativeApplication::applyRailDrag(double y) {
-    const double thumbTop = y - m_railGrab;
-    if (m_railDrag == 1) {
-        hud.scrollQueueRailTo(thumbTop);
-    } else if (m_railDrag == 2) {
-        hud.scrollCommentsRailTo(thumbTop);
-    } else if (m_railDrag == 3) {
-        hud.scrollAlbumRailTo(thumbTop);
-    } else if (m_railDrag == 4) {
-        hud.scrollBodyRailTo(thumbTop);
-    } else if (m_railDrag == 5) {
-        hud.scrollCardRailTo(thumbTop);
-    }
+    hud.scrollRailTo(m_railDrag, y - m_railGrab);
 }
 
 void NativeApplication::pointer(QString type, double x, double y) {
@@ -564,12 +574,44 @@ void NativeApplication::pointer(QString type, double x, double y) {
             }
         }
     }
+    // 当前帧登记的滚动条统一优先处理：必须早于紧凑列表序列与 compact 早退，
+    // 否则窄屏下已绘制的轨道无法开始拖动，拖动中的 move/up 也会被这些分支吞掉。
+    if (type != "pan") {
+        if (type == "pointerdown") {
+            m_railDrag = 0;
+            const bool onPlayerBar =
+                (hud.playerBounds && hud.playerBounds->contains(x, y)) ||
+                (hud.playerOverflowBounds && hud.playerOverflowBounds->contains(x, y));
+            if (!onPlayerBar) {
+                m_railDrag = hud.railAt(x, y);
+            }
+            if (m_railDrag != 0) {
+                m_hudPointerSequence = false;
+                hud.stopCompactFlick();
+                beginRailDrag(y);
+                m_dragging = false;
+                m_moved = false;
+                m_scene->pointer("pointercancel", 0, 0);
+                return;
+            }
+        }
+        if (m_railDrag != 0) {
+            if (type == "pointermove") {
+                applyRailDrag(y);
+            } else if (type == "pointerup" || type == "pointercancel" || type == "pointerleave") {
+                m_railDrag = 0;
+                m_hudPointerSequence = false;
+            }
+            return;
+        }
+    }
     if (m_hudPointerSequence) {
         m_dragging = false;
         m_moved = false;
         m_scene->pointer("pointercancel", 0, 0);
         if (type == "pointerup" || type == "pointercancel" || type == "pointerleave") {
             m_hudPointerSequence = false;
+            m_railDrag = 0;
         }
         return;
     }
@@ -602,6 +644,9 @@ void NativeApplication::pointer(QString type, double x, double y) {
                 m_dragging = false;
                 m_moved = false;
             }
+            if (type == "pointerup" || type == "pointercancel" || type == "pointerleave") {
+                m_railDrag = 0;
+            }
             m_scene->pointer("pointercancel", 0, 0);
             return;
         }
@@ -610,7 +655,9 @@ void NativeApplication::pointer(QString type, double x, double y) {
     // 的命中判定——增量值恰好落进播放栏矩形时平移会被误判吞掉。viewer 打开时
     // NativeScene::pointer 会把它直接转发给 NativeViewer。
     const bool positional = type != "pan";
-    const bool activeDrag = (m_dragging || m_railDrag != 0) && (type == "pointermove" || type == "pointerup");
+    const bool activeDrag = (m_dragging || m_railDrag != 0) &&
+                             (type == "pointermove" || type == "pointerup" || type == "pointercancel" ||
+                              type == "pointerleave");
     // 播放栏覆盖场景；在原生分发边界隔离留白，防止后端调用穿透，
     // 但已从场景或滚动条开始的拖动经过播放栏时不能被中途打断（#136）。
     if (positional && !activeDrag &&
@@ -618,36 +665,12 @@ void NativeApplication::pointer(QString type, double x, double y) {
          (hud.playerOverflowBounds && hud.playerOverflowBounds->contains(x, y)))) {
         m_dragging = false;
         m_moved = false;
+        m_railDrag = 0;
         m_scene->pointer("pointercancel", 0, 0);
         m_scene->pointer("pointerleave", 0, 0);
         return;
     }
     if (positional && !hud.modal.isEmpty()) {
-        const auto grabRail = [&](const QRectF &rail) {
-            return !rail.isEmpty() && rail.adjusted(-10, -6, 10, 6).contains(x, y);
-        };
-        // 队列与评论的滚动条可点可拖：按下即跳到该位置，move 持续跟随（#120）。
-        if (type == "pointerdown") {
-            if (grabRail(hud.queueScrollRail())) {
-                m_railDrag = 1;
-            } else if (grabRail(hud.commentsScrollRail())) {
-                m_railDrag = 2;
-            }
-            if (m_railDrag != 0) {
-                beginRailDrag(y);
-                m_dragging = false;
-                m_moved = false;
-                return;
-            }
-        }
-        if (m_railDrag != 0) {
-            if (type == "pointermove") {
-                applyRailDrag(y);
-            } else if (type == "pointerup" || type == "pointercancel" || type == "pointerleave") {
-                m_railDrag = 0;
-            }
-            return;
-        }
         // 弹窗外只接受完整点击，拖动、取消和面板内部留白都不触发返回。
         if (type == "pointerdown") {
             m_dragging = true;
@@ -666,36 +689,6 @@ void NativeApplication::pointer(QString type, double x, double y) {
             m_dragging = false;
         }
         return;
-    }
-    // 详情页与评论页不是弹窗：滚动条同样可点可拖（#120）。
-    {
-        const auto grabRail = [&](const QRectF &rail) {
-            return !rail.isEmpty() && rail.adjusted(-10, -6, 10, 6).contains(x, y);
-        };
-        if (type == "pointerdown") {
-            if (grabRail(hud.commentsScrollRail())) {
-                m_railDrag = 2;
-            } else if (grabRail(hud.albumScrollRail())) {
-                m_railDrag = 3;
-            } else if (grabRail(hud.bodyScrollRail())) {
-                m_railDrag = 4;
-            } else if (grabRail(hud.cardScrollRail())) {
-                m_railDrag = 5;
-            }
-            if (m_railDrag != 0) {
-                beginRailDrag(y);
-                m_scene->pointer("pointercancel", 0, 0);
-                return;
-            }
-        }
-        if (m_railDrag >= 2) {
-            if (type == "pointermove") {
-                applyRailDrag(y);
-            } else if (type == "pointerup" || type == "pointercancel" || type == "pointerleave") {
-                m_railDrag = 0;
-            }
-            return;
-        }
     }
     if (type == "pointerdown") {
         m_dragging = true;

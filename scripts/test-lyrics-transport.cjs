@@ -69,7 +69,7 @@ test('network failure after a complete lyric line does not return the prefix', a
 });
 
 test('partial-content response cannot replace a complete timeline', async (t) => {
-    assert.equal(await remote(t, [prefix], 206), null);
+    await assert.rejects(remote(t, [prefix], 206), /HTTP 206/);
 });
 
 test('truncated UTF-8 is rejected at the end of the stream', async (t) => {
@@ -85,9 +85,40 @@ test('a new track invalidates the old stream before its next chunk', async (t) =
 });
 
 test('UTF-32 padding after a valid line invalidates the entire response', async (t) => {
-    assert.equal(await remote(t, [prefix, Buffer.from([65, 0, 0, 0])]), null);
+    await assert.rejects(remote(t, [prefix, Buffer.from([65, 0, 0, 0])]), /无效或过大/);
 });
 
 test('oversized lyric stream stops before reading an unbounded response', async (t) => {
-    assert.equal(await remote(t, [prefix, Buffer.alloc(3000004, 97)]), null);
+    await assert.rejects(remote(t, [prefix, Buffer.alloc(3000004, 97)]), /过大/);
+});
+
+test('lyric UTF-16 code-unit limit accepts limit-1, limit, BOM+limit and rejects limit+1 consistently', async (t) => {
+    const header = '[00:00.00]a\n[00:01.00]';
+    const bom = Buffer.from([0xef, 0xbb, 0xbf]);
+
+    const limitMinusOne = header + 'a'.repeat(1000000 - header.length - 1);
+    const atLimitAscii = header + 'a'.repeat(1000000 - header.length);
+    const overLimitAscii = header + 'a'.repeat(1000000 - header.length + 1);
+    assert.equal(limitMinusOne.length, 999999);
+    assert.equal(atLimitAscii.length, 1000000);
+    assert.equal(overLimitAscii.length, 1000001);
+
+    assert.ok(await remote(t, [Buffer.from(limitMinusOne, 'utf8')]));
+    assert.ok(await remote(t, [Buffer.from(atLimitAscii, 'utf8')]));
+    await assert.rejects(remote(t, [Buffer.from(overLimitAscii, 'utf8')]), /过大/);
+
+    // 3-byte CJK chars at exact 1,000,000 UTF-16 code units + 3-byte UTF-8 BOM (3,000,003 bytes max).
+    const cjkPrefix = '[00:00.00]甲\n[00:01.00]';
+    const cjkFillCount = 1000000 - cjkPrefix.length;
+    const atLimitCjk = cjkPrefix + '词'.repeat(cjkFillCount);
+    const overLimitCjk = atLimitCjk + '词';
+    assert.ok(await remote(t, [bom, Buffer.from(atLimitCjk, 'utf8')]));
+    await assert.rejects(remote(t, [bom, Buffer.from(overLimitCjk, 'utf8')]), /过大/);
+
+    // Multi-byte supplementary emoji (2 UTF-16 code units / 4 UTF-8 bytes each).
+    const emojiHeader = '[00:00.00]a\n[00:01.00]'; // 22 UTF-16 code units (even)
+    const emojiAtLimit = emojiHeader + '🎵'.repeat((1000000 - emojiHeader.length) / 2);
+    assert.equal(emojiAtLimit.length, 1000000);
+    assert.ok(await remote(t, [Buffer.from(emojiAtLimit, 'utf8')]));
+    await assert.rejects(remote(t, [Buffer.from(emojiAtLimit + 'a', 'utf8')]), /过大/);
 });

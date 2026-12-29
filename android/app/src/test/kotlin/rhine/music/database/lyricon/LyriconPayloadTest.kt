@@ -76,6 +76,31 @@ class LyriconPayloadTest {
         assertEquals("a�b� c  ��", clean.id)
         assertEquals("x".repeat(510) + "😀", clean.name)
         assertEquals("x".repeat(512), clean.artist)
+
+        // Extended grapheme boundaries: ZWJ family, skin-tone modifier, regional-indicator flags,
+        // and combining mark positioned directly at index 512.
+        val family = "a".repeat(506) + "👨\u200D👩\u200D👧\u200D👦"
+        val skinTone = "a".repeat(510) + "👍🏽"
+        val splitFlag = "a".repeat(509) + "🇨🇳"
+        val exactFlag = "a".repeat(508) + "🇨🇳🇺🇸"
+        val combiningAtBoundary = "a".repeat(512) + "\u0301"
+        val extended = checkNotNull(LyriconPayload.song(metadata(emptyList<Any>()) + mapOf(
+            "id" to family,
+            "title" to skinTone,
+            "artist" to splitFlag,
+        )))
+        assertEquals("a".repeat(506), extended.id)
+        assertEquals("a".repeat(510), extended.name)
+        assertEquals("a".repeat(509), extended.artist)
+
+        val flagAndMark = checkNotNull(LyriconPayload.song(metadata(emptyList<Any>()) + mapOf(
+            "id" to exactFlag,
+            "title" to combiningAtBoundary,
+            "artist" to "a".repeat(511) + "e\u0301",
+        )))
+        assertEquals("a".repeat(508) + "🇨🇳", flagAndMark.id)
+        assertEquals("a".repeat(511), flagAndMark.name)
+        assertEquals("a".repeat(511), flagAndMark.artist)
     }
 
     @Test

@@ -33,6 +33,11 @@ function createFixture() {
         path.join(submodule, 'rust', 'Cargo.toml'),
     );
     fs.cpSync(
+        path.join(sourceSubmodule, 'rust', '.cargo'),
+        path.join(submodule, 'rust', '.cargo'),
+        { recursive: true },
+    );
+    fs.cpSync(
         path.join(sourceRoot, 'patches', 'flick'),
         path.join(root, 'patches', 'flick'),
         { recursive: true },
@@ -182,5 +187,70 @@ test('Flutter Android and Linux builds apply and restore Flick patches', () => {
             /finally\s*\{\s*const reverted = restoreFlickPatches\(root\)/s,
             `${name} 必须在 finally 中还原 Flick 补丁`,
         );
+    }
+});
+
+test('Dart Flick bridge matches the patched Rust codegen hash and custom sync ids', () => {
+    const { root, submodule } = createFixture();
+    try {
+        applyFlickPatches(root, { expectedBaseline: null });
+        const rust = fs.readFileSync(
+            path.join(submodule, 'rust', 'src', 'frb_generated.rs'),
+            'utf8',
+        );
+        const dart = fs.readFileSync(
+            path.join(sourceRoot, 'lib', 'lite', 'flick_bridge', 'frb_generated.dart'),
+            'utf8',
+        );
+
+        const rustHash = rust.match(
+            /FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = (-?\d+);/,
+        )?.[1];
+        const dartHash = dart.match(/rustContentHash => (-?\d+);/)?.[1];
+        assert.ok(rustHash, '补丁后的 Rust 必须声明 FRB content hash');
+        assert.equal(dartHash, rustHash, 'Dart 桥接必须与补丁后的 Rust content hash 一致');
+
+        const rustIds = new Map(
+            [...rust.matchAll(
+                /(\d+) => wire__crate__api__audio_api__(audio_get_(?:bit_depth|bitrate))_impl\(/g,
+            )].map((match) => [match[2], match[1]]),
+        );
+        assert.deepEqual([...rustIds.keys()].sort(), [
+            'audio_get_bit_depth',
+            'audio_get_bitrate',
+        ]);
+        for (const [name, id] of rustIds) {
+            const method = name === 'audio_get_bit_depth' ? 'AudioGetBitDepth' : 'AudioGetBitrate';
+            assert.match(
+                dart,
+                new RegExp(`crateApiAudioApi${method}\\(\\)[\\s\\S]*?funcId: ${id}\\)!;`),
+                `Dart 桥接必须调用 Rust 同步入口 ${name} 的 funcId ${id}`,
+            );
+        }
+    } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test('Android Rust shared libraries link with 16 KB page alignment', () => {
+    const { root, submodule } = createFixture();
+    try {
+        applyFlickPatches(root, { expectedBaseline: null });
+        const config = fs.readFileSync(path.join(submodule, 'rust', '.cargo', 'config.toml'), 'utf8');
+        for (const triple of [
+            'aarch64-linux-android',
+            'armv7-linux-androideabi',
+            'i686-linux-android',
+            'x86_64-linux-android',
+        ]) {
+            const block = new RegExp(
+                `\\[target\\.${triple.replaceAll('.', '\\.')}\\]([\\s\\S]*?)(?=\\n\\[|$)`,
+            ).exec(config)?.[1];
+            assert.ok(block, `缺少 ${triple} 的 Cargo 配置`);
+            assert.match(block, /-lc\+\+_shared/);
+            assert.match(block, /-Wl,-z,max-page-size=16384/);
+        }
+    } finally {
+        fs.rmSync(root, { recursive: true, force: true });
     }
 });

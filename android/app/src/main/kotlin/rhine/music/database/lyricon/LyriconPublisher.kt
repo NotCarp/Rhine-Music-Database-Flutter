@@ -21,7 +21,13 @@ internal interface LyriconSink {
 
 internal typealias LyriconSinkFactory = ((LyriconConnection) -> Unit) -> LyriconSink
 
-/** One latest snapshot and one drain task, even if a Binder call is slow. */
+/**
+ * Asynchronous Lyricon transport for Flutter LiteMode.
+ *
+ * The Android main thread only performs O(1) envelope
+ * validation and latest-wins slot updates under [lock]. All JSON parsing, Song building,
+ * position throttling, retry backoff and Binder IPC run exclusively on [worker].
+ */
 internal class LyriconPublisher(
     private val worker: Executor,
     private val scheduleRetry: (Long, Runnable) -> Future<*>,
@@ -29,57 +35,102 @@ internal class LyriconPublisher(
     private val warn: (String, String) -> Unit = { operation, reason ->
         Log.w("RhineLyricon", "$operation: $reason")
     },
+    private val positionThrottleMs: Long = 0L,
+    private val scheduleThrottle: (Long, Runnable) -> Future<*> = scheduleRetry,
+    private val resolveSong: (LyriconTrackInput) -> Song = { input ->
+        LyriconDocument.song(
+            input.id,
+            input.title,
+            input.artist,
+            input.durationMs,
+            input.document,
+            input.offsetMs,
+        )
+    },
 ) {
-    constructor(worker: ScheduledExecutorService) : this(worker, { delayMs, task ->
-        worker.schedule(task, delayMs, TimeUnit.MILLISECONDS)
-    })
+    constructor(worker: ScheduledExecutorService) : this(
+        worker = worker,
+        scheduleRetry = { delayMs, task -> worker.schedule(task, delayMs, TimeUnit.MILLISECONDS) },
+        positionThrottleMs = DEFAULT_POSITION_THROTTLE_MS,
+        scheduleThrottle = { delayMs, task -> worker.schedule(task, delayMs, TimeUnit.MILLISECONDS) },
+    )
+
+    companion object {
+        internal const val DEFAULT_POSITION_THROTTLE_MS = 150L
+        internal const val SEEK_JUMP_THRESHOLD_MS = 1_000L
+    }
 
     private class Registration(val open: LyriconSinkFactory)
 
     private data class Desired(
         val registration: Registration,
-        val song: Song? = null,
+        val trackSerial: Long = 0L,
+        val trackInput: LyriconTrackInput? = null,
+        val directSong: Song? = null,
         val playback: LyriconPlayback? = null,
         val clearSerial: Long = 0,
         val connectionSerial: Long = 0,
         val connected: Boolean = false,
         val remoteLossSerial: Long = 0,
     ) {
+        val hasTrack: Boolean get() = trackInput != null || directSong != null
+        val trackId: String? get() = trackInput?.id ?: directSong?.id
+        val trackDurationMs: Long
+            get() = (trackInput?.durationMs ?: directSong?.duration ?: 0L)
+                .coerceIn(0L, LyriconPayload.MAX_MILLIS)
+
         // A new owner, connection, song or pause/resume supersedes the backoff.
         // During registration, even song changes must not trigger another open.
         fun sharesRetryWith(other: Desired?): Boolean =
             other != null && other.registration === registration && other.connected == connected &&
                 other.connectionSerial == connectionSerial && (!connected ||
-                    (other.song === song && (playback == null || other.playback?.playing == playback.playing)))
+                    (other.trackSerial == trackSerial && other.directSong === directSong &&
+                        (playback == null || (
+                            other.playback != null &&
+                                other.playback.playing == playback.playing &&
+                                kotlin.math.abs(other.playback.positionMs - playback.positionMs) <
+                                    SEEK_JUMP_THRESHOLD_MS
+                        ))))
     }
 
     private class Binding(val registration: Registration, val sink: LyriconSink) {
         var connectionSerial = 0L
         var remoteLossSerial = 0L
         var clearSerial = 0L
+        var attemptedTrackSerial = -1L
         var attemptedSong: Song? = null
         var songAccepted = false
         var playing: Boolean? = null
         var positionMs: Long? = null
+        var lastPositionSentMs = Long.MIN_VALUE
         var seekPending = false
     }
 
     private val lock = Any()
     private var nextOwner = 0L
     private var owner = 0L
+    private var lastSeq = 0L
+    private var staleDrops = 0L
     private var factory: LyriconSinkFactory? = null
     private var desired: Desired? = null
     private var scheduled = false
+    private var pendingTimeoutRegistration: Registration? = null
 
-    // Worker only, including the delayed wake-up. Never retain a queue of samples.
+    // Worker only, including delayed wake-ups. Never retain a queue of samples.
     private var binding: Binding? = null
+    private var resolvedTrackSerial = -1L
+    private var resolvedSong: Song? = null
     private var retryFor: Desired? = null
     private var retryTask: Future<*>? = null
+    private var throttleTask: Future<*>? = null
     private var retryDelayMs = 1_000L
     private val lastWarning = mutableMapOf<String, Long>()
 
+    internal fun staleDroppedCount(): Long = synchronized(lock) { staleDrops }
+
     fun attach(open: LyriconSinkFactory): Long = synchronized(lock) {
         owner = ++nextOwner
+        lastSeq = 0L
         factory = open
         update(null)
         owner
@@ -88,6 +139,7 @@ internal class LyriconPublisher(
     fun detach(requester: Long) = synchronized(lock) {
         if (owner != requester) return@synchronized
         owner = 0
+        lastSeq = 0L
         factory = null
         update(null)
     }
@@ -104,30 +156,90 @@ internal class LyriconPublisher(
         owner == requester && desired != null
     }
 
+    fun isOwner(requester: Long): Boolean = synchronized(lock) {
+        requester != 0L && owner == requester && factory != null
+    }
+
+    fun submitTrack(requester: Long, seq: Long, input: LyriconTrackInput): Boolean {
+        if (seq < 0L || !input.offsetMs.isFinite()) return false
+        val safeInput = LyriconPayload.run { input.bounded() }
+        return synchronized(lock) {
+            if (owner != requester) return@synchronized false
+            val current = desired ?: return@synchronized false
+            if (!acceptSeq(seq)) return@synchronized true
+            val sameTrackId = current.trackId == safeInput.id
+            update(current.copy(
+                trackSerial = current.trackSerial + 1L,
+                trackInput = safeInput,
+                directSong = null,
+                playback = current.playback.takeIf { sameTrackId },
+            ))
+            true
+        }
+    }
+
+    fun clearTrack(requester: Long, seq: Long = 0L): Boolean {
+        if (seq < 0L) return false
+        return synchronized(lock) {
+            if (owner != requester) return@synchronized false
+            val current = desired ?: return@synchronized false
+            if (!acceptSeq(seq)) return@synchronized true
+            update(current.copy(
+                trackSerial = current.trackSerial + 1L,
+                trackInput = null,
+                directSong = null,
+                playback = null,
+                clearSerial = current.clearSerial + 1,
+            ))
+            true
+        }
+    }
+
+    fun submitPlayback(requester: Long, seq: Long, playback: LyriconPlayback): Boolean {
+        if (seq < 0L) return false
+        return synchronized(lock) {
+            if (owner != requester) return@synchronized false
+            val current = desired ?: return@synchronized false
+            if (!current.hasTrack) return@synchronized false
+            if (!acceptSeq(seq)) return@synchronized true
+            val sample = clampPlayback(playback, current.trackDurationMs)
+            if (current.playback != sample) update(current.copy(playback = sample))
+            true
+        }
+    }
+
     fun setSong(requester: Long, song: Song?): Boolean = synchronized(lock) {
+        if (song == null) return@synchronized clearTrack(requester, 0L)
         if (owner != requester) return@synchronized false
         val current = desired ?: return@synchronized false
-        if (song != null && current.song == song) return@synchronized true
+        if (current.trackInput == null && current.directSong === song) return@synchronized true
+        val sameTrackId = current.trackId == song.id
         update(current.copy(
-            song = song,
-            playback = current.playback.takeIf { song != null && current.song?.id == song.id },
-            clearSerial = if (song == null) current.clearSerial + 1 else current.clearSerial,
+            trackSerial = current.trackSerial + 1L,
+            trackInput = null,
+            directSong = song,
+            playback = current.playback.takeIf { sameTrackId },
         ))
         true
     }
 
-    fun setPlayback(requester: Long, playback: LyriconPlayback): Boolean = synchronized(lock) {
-        if (owner != requester) return@synchronized false
-        val current = desired ?: return@synchronized false
-        val song = current.song ?: return@synchronized false
-        val sample = clampPlayback(playback, song)
-        if (current.playback != sample) update(current.copy(playback = sample))
-        true
+    fun setPlayback(requester: Long, playback: LyriconPlayback): Boolean =
+        submitPlayback(requester, 0L, playback)
+
+    private fun acceptSeq(seq: Long): Boolean {
+        if (seq == 0L) return true
+        if (seq < 0L) return false
+        if (seq <= lastSeq) {
+            staleDrops++
+            return false
+        }
+        lastSeq = seq
+        return true
     }
 
-    private fun clampPlayback(playback: LyriconPlayback, song: Song): LyriconPlayback {
+    private fun clampPlayback(playback: LyriconPlayback, durationMs: Long): LyriconPlayback {
         val max = LyriconPayload.MAX_MILLIS
-        val limit = if (song.duration > 0L) minOf(song.duration, max) else max
+        val limit = if (durationMs > 0L) minOf(durationMs, max) else max
         return playback.copy(positionMs = playback.positionMs.coerceIn(0L, limit))
     }
 
@@ -143,10 +255,10 @@ internal class LyriconPublisher(
                 connected = false, remoteLossSerial = current.remoteLossSerial + 1,
             )
             LyriconConnection.TIMEOUT -> {
-                // The SDK owns the timeout retry. A late notice must not undo READY.
-                worker.execute {
-                    if (belongsTo(current)) report("register", "timeout")
-                }
+                // The SDK owns the timeout retry. Coalesce notices through the
+                // single drain so callbacks cannot queue unbounded worker tasks.
+                pendingTimeoutRegistration = registration
+                scheduleDrain()
                 return@synchronized
             }
         })
@@ -167,6 +279,15 @@ internal class LyriconPublisher(
 
     private fun drain() {
         while (true) {
+            val timeoutRegistration = synchronized(lock) {
+                pendingTimeoutRegistration.also { pendingTimeoutRegistration = null }
+            }
+            if (timeoutRegistration != null && synchronized(lock) {
+                    desired?.registration === timeoutRegistration
+                }
+            ) {
+                report("register", "timeout")
+            }
             val snapshot = synchronized(lock) { desired }
             val failed = retryFor
             if (failed != null && !failed.sharesRetryWith(snapshot)) {
@@ -180,7 +301,7 @@ internal class LyriconPublisher(
                 reconcile(snapshot)
             }
             synchronized(lock) {
-                if (snapshot === desired) {
+                if (snapshot === desired && pendingTimeoutRegistration == null) {
                     scheduled = false
                     return
                 }
@@ -188,7 +309,7 @@ internal class LyriconPublisher(
         }
     }
 
-    // Flutter and Qt deduplicate samples, so even a paused song may need a wake-up.
+    // Flutter deduplicates samples, so even a paused song may need a wake-up.
     // Schedule on the same worker, re-reading desired rather than replaying a stale call.
     private fun retry(snapshot: Desired) {
         if (retryTask != null) return
@@ -200,8 +321,24 @@ internal class LyriconPublisher(
         retryDelayMs = (retryDelayMs * 2).coerceAtMost(60_000L)
     }
 
+    private fun scheduleThrottleWake(delayMs: Long) {
+        if (throttleTask != null) return
+        throttleTask = scheduleThrottle(delayMs.coerceAtLeast(1L), Runnable {
+            throttleTask = null
+            synchronized(lock) { scheduleDrain() }
+        })
+    }
+
+    private fun cancelThrottle() {
+        throttleTask?.cancel(false)
+        throttleTask = null
+    }
+
     private fun reconcile(snapshot: Desired?) {
         if (binding?.registration !== snapshot?.registration) {
+            cancelThrottle()
+            resolvedTrackSerial = -1L
+            resolvedSong = null
             binding?.let(::close)
             binding = null
         }
@@ -219,45 +356,89 @@ internal class LyriconPublisher(
         if (!snapshot.connected || !canPublish(snapshot)) return
 
         if (live.connectionSerial != snapshot.connectionSerial) {
+            cancelThrottle()
             live.connectionSerial = snapshot.connectionSerial
+            live.attemptedTrackSerial = -1L
             live.attemptedSong = null
             live.songAccepted = false
             live.playing = null
             live.positionMs = null
+            live.lastPositionSentMs = Long.MIN_VALUE
             live.seekPending = false
             // Preserve pending clears on initial connect; reconnect replays the latest state.
-            if (live.connectionSerial > 1L && snapshot.song != null) {
+            if (live.connectionSerial > 1L && snapshot.hasTrack) {
                 live.clearSerial = snapshot.clearSerial
-            } else if (snapshot.song == null) {
+            } else if (!snapshot.hasTrack) {
                 live.clearSerial = 0
             }
         }
         if (live.clearSerial != snapshot.clearSerial) {
+            cancelThrottle()
             // A newer song can arrive while stopping the old one. The queued
             // clear still precedes it, provided this connection is current.
             if (!clear(live) { isCurrentConnection(snapshot) }) return retry(snapshot)
             live.clearSerial = snapshot.clearSerial
         }
-        val song = snapshot.song ?: return
-        if (!canPublish(snapshot)) return
-        if (live.attemptedSong !== song || !live.songAccepted) {
-            live.attemptedSong = song
-            live.songAccepted = send("setSong") { live.sink.setSong(song) }
-            if (!live.songAccepted) return retry(snapshot)
-            live.positionMs = null // Sink resets its lyric clock on a Song event.
-            live.playing = null
-            live.seekPending = false
+        if (!snapshot.hasTrack) {
+            cancelThrottle()
+            return
         }
-        val playback = snapshot.playback?.let { clampPlayback(it, song) } ?: return
+        if (!canPublish(snapshot)) return
+
+        val song = snapshot.directSong ?: if (resolvedTrackSerial == snapshot.trackSerial && resolvedSong != null) {
+            resolvedSong!!
+        } else {
+            val input = snapshot.trackInput ?: return
+            val built = safely("parseDocument") { resolveSong(input) }
+                ?: LyriconPayload.buildSong(
+                    input.id, input.title, input.artist, input.durationMs, emptyList<Any>(),
+                )
+            resolvedTrackSerial = snapshot.trackSerial
+            resolvedSong = built
+            built
+        }
+        if (!canPublish(snapshot)) return
+
+        if (live.attemptedTrackSerial != snapshot.trackSerial || !live.songAccepted) {
+            cancelThrottle()
+            if (live.songAccepted && live.attemptedSong == song) {
+                live.attemptedTrackSerial = snapshot.trackSerial
+            } else {
+                live.attemptedTrackSerial = snapshot.trackSerial
+                live.attemptedSong = song
+                live.songAccepted = send("setSong") { live.sink.setSong(song) }
+                if (!live.songAccepted) return retry(snapshot)
+                live.positionMs = null // Sink resets its lyric clock on a Song event.
+                live.lastPositionSentMs = Long.MIN_VALUE
+                live.playing = null
+                live.seekPending = false
+            }
+        }
+        val playback = snapshot.playback?.let { clampPlayback(it, song.duration) } ?: return
         if (!canPublishPlayback(snapshot)) return
 
         val positionChanged = live.positionMs != playback.positionMs
+        val stateChanged = live.playing != playback.playing
+        val seekJump = positionChanged && live.positionMs != null &&
+            kotlin.math.abs(playback.positionMs - live.positionMs!!) >= SEEK_JUMP_THRESHOLD_MS
+        if (positionChanged && !stateChanged && playback.playing && live.playing == true &&
+            live.positionMs != null && !seekJump && positionThrottleMs > 0L &&
+            live.lastPositionSentMs != Long.MIN_VALUE
+        ) {
+            val elapsed = nowMs() - live.lastPositionSentMs
+            if (elapsed in 0 until positionThrottleMs) {
+                scheduleThrottleWake(positionThrottleMs - elapsed)
+                return
+            }
+        }
+        cancelThrottle()
+
         if (positionChanged) {
             if (send("setPosition") { live.sink.setPosition(playback.positionMs) }) {
                 live.positionMs = playback.positionMs
+                live.lastPositionSentMs = nowMs()
             } else retry(snapshot)
         }
-        val stateChanged = live.playing != playback.playing
         if (stateChanged && canPublishPlayback(snapshot)) {
             if (send("setPlaying") { live.sink.setPlaying(playback.playing) }) {
                 live.playing = playback.playing
@@ -304,7 +485,7 @@ internal class LyriconPublisher(
 
     private fun canPublish(snapshot: Desired): Boolean = synchronized(lock) {
         isCurrentConnection(snapshot) && desired?.clearSerial == snapshot.clearSerial &&
-            desired?.song === snapshot.song
+            desired?.trackSerial == snapshot.trackSerial
     }
 
     private fun canPublishPlayback(snapshot: Desired): Boolean = synchronized(lock) {
@@ -317,10 +498,12 @@ internal class LyriconPublisher(
             live.playing = false
         }
         if (!stillCurrent() || !send("clear") { live.sink.setSong(null) }) return false
+        live.attemptedTrackSerial = -1L
         live.attemptedSong = null
         live.songAccepted = false
         live.playing = null
         live.positionMs = null
+        live.lastPositionSentMs = Long.MIN_VALUE
         live.seekPending = false
         return true
     }

@@ -1,4 +1,4 @@
-"""静态检查 Android 安装包：ABI、横屏声明、权限、Node 运行时与签名。
+"""静态检查 Android 安装包：ABI、16 KB 页对齐、横屏声明、权限、Node 运行时与签名。
 
 只读 APK 与 SDK 工具，不安装、不连接设备——真机验收不在这里做。
 用法：python3 scripts/audit-android.py <apk> [--sdk <Android SDK 根目录>]
@@ -123,7 +123,7 @@ check(
     f"unexpected package: {badging.splitlines()[0] if badging else '(empty)'}",
 )
 check("minSdkVersion:'28'" in badging, "minSdk is not 28")
-check("targetSdkVersion:'36'" in badging, "targetSdk is not 36")
+check("targetSdkVersion:'37'" in badging, "targetSdk is not 37")
 permissions = set(re.findall(r"uses-permission: name='([^']+)'", badging))
 for required in [
     "android.permission.INTERNET",
@@ -203,6 +203,19 @@ for line in signature.stdout.splitlines():
         break
 check(bool(certificate), "no signing certificate found")
 
+# 5) 所有打包进 lib/**/*.so 的 ELF 都必须按 16 KB 页对齐；复用 npm/CI 的同一检查器。
+alignment_checker = pathlib.Path(__file__).with_name("check-android-16kb.py")
+alignment = subprocess.run(
+    [sys.executable, str(alignment_checker), str(apk)],
+    capture_output=True,
+    text=True,
+)
+check(
+    alignment.returncode == 0,
+    "16 KB ELF alignment check failed: "
+    + (alignment.stderr or alignment.stdout or f"exit {alignment.returncode}").strip(),
+)
+
 if failures:
     raise SystemExit(
         "Android audit failed:\n" + "\n".join(f"  - {item}" for item in failures)
@@ -210,5 +223,5 @@ if failures:
 
 print(f"Android audit OK: {apk.name}")
 print(f"  abi={abis[0]} libraries={len(libraries)} permissions={len(permissions)}")
-print("  orientation=sensorLandscape minSdk=28 targetSdk=36")
+print("  orientation=sensorLandscape minSdk=28 targetSdk=37")
 print(f"  signer={certificate}")

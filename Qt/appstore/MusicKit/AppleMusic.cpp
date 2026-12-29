@@ -53,6 +53,13 @@ QJsonObject descriptor() {
     })json")
                                 .object();
     Q_ASSERT(!descriptor.isEmpty());
+#if defined(Q_OS_MACOS) && !defined(USE_MUSICKIT_MOCK) && !defined(USE_MUSICKIT_LOCAL)
+    auto capabilities = descriptor["capabilities"].toObject();
+    auto management = capabilities["playlistManagement"].toObject();
+    management["renamePlaylist"] = false;
+    capabilities["playlistManagement"] = management;
+    descriptor["capabilities"] = capabilities;
+#endif
 #if defined(USE_MUSICKIT_MOCK) || defined(USE_MUSICKIT_LOCAL)
     #ifdef USE_MUSICKIT_LOCAL
     auto capabilities = descriptor["capabilities"].toObject();
@@ -143,7 +150,12 @@ QVariantMap state() {
 }
 
 void setQueue(const QJsonArray &tracks, const QString &mode) {
-    rhineMusicQueue(QJsonDocument(tracks).toJson(QJsonDocument::Compact).constData(), mode.toUtf8().constData());
+    setEncodedQueue(QJsonDocument(tracks).toJson(QJsonDocument::Compact), mode);
+}
+
+void setEncodedQueue(const QByteArray &tracks, const QString &mode) {
+    Q_ASSERT(QThread::isMainThread());
+    rhineMusicQueue(tracks.constData(), mode.toUtf8().constData());
 }
 
 void control(const QString &action, double value) {

@@ -51,11 +51,106 @@ struct PlaybackFailure: LocalizedError {
             }
         }
     }
+    enum PrepareRetryAction: Equatable {
+        case reinstallCurrent(delayMs: Int)
+        case refreshCatalog(delayMs: Int, preferNativeCatalog: Bool)
+        case refreshLibrary(delayMs: Int)
+
+        var delayMs: Int {
+            switch self {
+            case .reinstallCurrent(let delayMs),
+                 .refreshCatalog(let delayMs, _),
+                 .refreshLibrary(let delayMs):
+                return delayMs
+            }
+        }
+    }
+
+    static func isPrepareError6(_ error: Error) -> Bool {
+        var current: NSError? = error as NSError
+        for _ in 0..<4 {
+            guard let item = current else {
+                break
+            }
+            if item.domain == "MPMusicPlayerControllerErrorDomain" && item.code == 6 {
+                return true
+            }
+            current = item.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
+    }
+
     static func canRetryCatalog(_ error: Error, track: Object) -> Bool {
-        let cause = error as NSError
         let id = track.text("id")
-        return cause.domain == "MPMusicPlayerControllerErrorDomain" && cause.code == 6
+        return isPrepareError6(error)
             && !track.text("libraryId").isEmpty && !id.isEmpty && !id.hasPrefix("library-")
+    }
+
+    /// 针对 MPMusicPlayerControllerErrorDomain Code=6 生成分层恢复步骤。
+    static func prepareRetrySteps(for error: Error, track: Object) -> [PrepareRetryAction] {
+        guard isPrepareError6(error) else {
+            return []
+        }
+        let id = track.text("id")
+        guard !id.isEmpty else {
+            return []
+        }
+        if id.hasPrefix("library-") {
+            return [
+                .reinstallCurrent(delayMs: 150),
+                .refreshLibrary(delayMs: 350),
+            ]
+        }
+        if !track.text("libraryId").isEmpty {
+            return [
+                .refreshCatalog(delayMs: 150, preferNativeCatalog: false),
+                .refreshCatalog(delayMs: 350, preferNativeCatalog: true),
+            ]
+        }
+        return [
+            .reinstallCurrent(delayMs: 150),
+            .refreshCatalog(delayMs: 350, preferNativeCatalog: true),
+        ]
+    }
+
+    /// 执行 prepareToPlay 并按错误类型分层退避重试，避免切歌瞬态或缓存失效直接报错。
+    static func prepareWithRetry(
+        track: Object,
+        sleep: (Int) async throws -> Void,
+        prepare: () async throws -> Void,
+        applyStep: (PrepareRetryAction) async throws -> Void
+    ) async throws {
+        do {
+            try await prepare()
+            return
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            let steps = prepareRetrySteps(for: error, track: track)
+            guard !steps.isEmpty else {
+                throw PlaybackFailure(stage: .prepare, cause: error)
+            }
+            var lastError = error
+            for step in steps {
+                try Task.checkCancellation()
+                try await sleep(step.delayMs)
+                try Task.checkCancellation()
+                do {
+                    try await applyStep(step)
+                    try Task.checkCancellation()
+                    try await prepare()
+                    return
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    guard isPrepareError6(error) else {
+                        throw PlaybackFailure(stage: .prepare, cause: error)
+                    }
+                    lastError = error
+                }
+            }
+            throw PlaybackFailure(stage: .prepare, cause: lastError)
+        }
     }
 
     let stage: Stage
@@ -108,16 +203,21 @@ enum Resources {
     }
 
     // canEdit permits appending. MusicLibrary.edit requires a playlist created by this app.
-    static func createdHere(_ rawID: String) -> Bool {
+    private static func createdHere(_ value: String) -> Bool {
+        guard let rawID = try? rawPlaylistID(value) else { return false }
 #if USE_MUSICKIT_MOCK
-        rawID.hasPrefix("mock-")
+        return rawID.hasPrefix("mock-")
 #else
-        UserDefaults.standard.bool(forKey: "echo.createdPlaylist." + rawID)
+        return UserDefaults.standard.bool(forKey: "echo.createdPlaylist." + rawID)
+            || UserDefaults.standard.bool(forKey: "echo.createdPlaylist.library-" + rawID)
 #endif
     }
 
-    static func recordCreation(_ rawID: String) {
+    static func recordCreation(_ value: String) {
+        guard let rawID = try? rawPlaylistID(value) else { return }
+#if !USE_MUSICKIT_MOCK
         UserDefaults.standard.set(true, forKey: "echo.createdPlaylist." + rawID)
+#endif
     }
 
     // Keep queue identity stable even when the library also supplies a catalog ID.
@@ -161,8 +261,16 @@ enum Resources {
         let fallback = counterpart.object("attributes").object("artwork").text("url")
         let artwork = (primary.isEmpty ? fallback : primary)
             .replacingOccurrences(of: "{w}", with: "1024").replacingOccurrences(of: "{h}", with: "1024")
-        let canAdd = library && kind == "playlist" && a["canEdit"] as? Bool == true
-        let owned = canAdd && createdHere(raw)
+        // 列表和详情可能只返回一种资料库标识。不能以共享的 catalogId 或歌单名判断归属。
+        let editable = a["canEdit"] as? Bool
+        let libraryPlaylist = type == "library-playlists"
+        var owned = libraryPlaylist && editable != false && createdHere(raw)
+        if libraryPlaylist && editable != false && !owned && createdHere(params.text("id")) {
+            // 详情请求可能省略 playParams，保留已验证的 REST 资料库 ID。
+            recordCreation(raw)
+            owned = true
+        }
+        let canAdd = libraryPlaylist && (editable == true || owned)
         let favoritePlaylist = isFavoritePlaylist(row)
         let artists = edges.object("artists").rows.map {
             ["id": $0.text("id"), "name": $0.object("attributes").text("name")]
@@ -183,13 +291,47 @@ enum Resources {
         ]
     }
 
-    // The Qt bridge carries a song ID, not a playlist entry ID. Fail closed on duplicates.
+    static func allowsPlaylistWrite(_ row: Object, id: String, forRename: Bool) -> Bool {
+        guard row.text("type") == "library-playlists", let item = item(row), item.text("id") == id,
+            item["canAddTracks"] as? Bool == true else { return false }
+        return !forRename || item["owned"] as? Bool == true
+    }
+
+    // 曲库、资料库和原生条目可以用不同 ID 表示同一首歌。只接受 Apple 明确关联的 ID。
+    static func trackIDs(_ id: String, params: Object = [:], catalog: String = "") -> Set<String> {
+        Set([id, params.text("id"), params.text("catalogId"), catalog].filter { !$0.isEmpty })
+    }
+
     static func removalIndex(_ ids: [String?], song: String) throws -> Int {
-        guard !ids.contains(nil), let index = ids.firstIndex(of: song),
-              ids.lastIndex(of: song) == index else {
-            throw MusicFailure.message("无法唯一定位歌曲，请在 Apple Music 中编辑。")
+        try removalIndex(entries: ids.map { trackIDs($0 ?? "") }, song: song, libraryId: "")
+    }
+
+    static func removalIndex(entries: [Set<String>], song: String, libraryId: String,
+                             serverTracks: [Object]? = nil) throws -> Int {
+        let raw = song.hasPrefix("library-") ? String(song.dropFirst(8)) : song
+        let target = trackIDs(try identifier(raw), catalog: libraryId)
+        // edit(items:) 会覆盖整张歌单。原生数据落后、缺页或顺序不一致时禁止写回。
+        if let serverTracks, serverTracks.count != entries.count {
+            throw MusicFailure.message("歌单尚未同步，请稍后重试")
         }
-        return index
+        var match: Int?
+        for (index, entry) in entries.enumerated() {
+            guard !entry.isEmpty else { throw MusicFailure.message("歌单包含不可用的曲目") }
+            var aliases = entry
+            if let row = serverTracks?[index] {
+                let remote = trackIDs(row.text("id"), params: row.object("attributes").object("playParams"),
+                    catalog: row.object("relationships").object("catalog").rows.first?.text("id") ?? "")
+                guard !entry.isDisjoint(with: remote) else {
+                    throw MusicFailure.message("歌单顺序尚未同步，请稍后重试")
+                }
+                aliases.formUnion(remote)
+            }
+            if aliases.isDisjoint(with: target) { continue }
+            guard match == nil else { throw MusicFailure.message("歌单有重复歌曲，无法单独移除") }
+            match = index
+        }
+        guard let match else { throw MusicFailure.message("未在歌单中找到此曲，请刷新后重试") }
+        return match
     }
 
     static func offset(_ operation: String, _ args: [Any]) -> Int {

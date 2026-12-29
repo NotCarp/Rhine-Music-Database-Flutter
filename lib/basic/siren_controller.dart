@@ -50,6 +50,7 @@ import 'playback_reporter.dart';
 import '../domain/lyrics/lyrics_timeline.dart' show validLyricsDocument;
 import '../platform/lyricon.dart';
 import '../platform/media_session.dart';
+import '../platform/lyrics_output.dart';
 import 'platform_playback.dart';
 import 'siren_repository.dart';
 
@@ -126,6 +127,7 @@ class BasicController extends ChangeNotifier
     this._collectionStore,
     MediaSessionPort? mediaSessionPort,
     LyriconPort? lyriconPort,
+    LyricsOutputSink? lyricsOutputSink,
     BasicArtCache? artCache,
     PreferencePort? preferences,
     this._indexPool,
@@ -133,8 +135,9 @@ class BasicController extends ChangeNotifier
   }) : _preferencesPort = preferences,
        _repository = repository ?? SirenRepository(),
        _ownsRepository = repository == null,
-       _lyricon = lyriconPort == null ? null : LyriconPublisher(lyriconPort),
        _dark = dark {
+    if (lyricsOutputSink != null) _lyricsOutputs.add(lyricsOutputSink);
+    if (lyriconPort != null) attachLyricon(lyriconPort);
     _state = BasicViewState(dark: dark);
     _player = MusicPlayer(
       media: _BasicMediaHost(this),
@@ -165,21 +168,27 @@ class BasicController extends ChangeNotifier
   /// 系统媒体控件适配器；未注入 [MediaSessionPort] 时为 null。
   BasicMediaSessionAdapter? _mediaSession;
 
+  final List<LyricsOutputSink> _lyricsOutputs = [];
   LyriconPublisher? _lyricon;
-  Map<String, Object?>? _richPlaybackLyrics;
 
   bool get lyriconAvailable => _lyricon != null;
 
+  Future<bool> refreshLyriconEnvironment() =>
+      _lyricon?.refreshEnvironment() ?? Future<bool>.value(false);
+
   /// Lite resolves the native device capability before loading preferences.
   void attachLyricon(LyriconPort port) {
-    if (!_disposed) _lyricon ??= LyriconPublisher(port);
+    if (_disposed || _lyricon != null) return;
+    final publisher = LyriconPublisher(port);
+    _lyricon = publisher;
+    _lyricsOutputs.add(publisher);
   }
 
   void setLyriconEnabled(bool enabled) {
     final publisher = _lyricon;
     if (_disposed || publisher == null || publisher.enabled == enabled) return;
     publisher.setEnabled(enabled);
-    if (enabled) _syncLyricon();
+    if (enabled) publisher.publish(_lyricsOutput);
   }
 
   /// 通知封面的本地缓存；没有媒体端口也没有注入时为 null（不落盘、不触网）。
@@ -266,10 +275,11 @@ class BasicController extends ChangeNotifier
 
   late final MusicPlayer _player;
   late BasicViewState _state;
+  LyricsOutputSnapshot _lyricsOutput = LyricsOutputSnapshot.empty;
 
   Future<LyricsController>? _lyricsFuture;
   LyricsController? _lyrics;
-  BasicLyricsDocument _lyricDoc = BasicLyricsDocument.empty;
+  LyricsOutputDocument _lyricDoc = LyricsOutputDocument.empty;
 
   /// 未播放曲目的歌词预览。与 [_lyricDoc] 分开存放：那份带进度高亮，预览只摆文本。
   /// 开播时清掉，否则会出现「标题 A、歌词 B」。
@@ -531,6 +541,12 @@ class BasicController extends ChangeNotifier
 
   /// 界面唯一可读的状态快照。
   BasicViewState get state => _state;
+
+  /// 所有歌词外部输出（官方状态栏、Lyricon/HyperLyric 等）共用的快照。
+  ///
+  /// 这个 getter 不重新解析歌词；它只返回最近一次 [_publish] 生成的值，
+  /// 以便不同平台适配器观察同一条状态边界。
+  LyricsOutputSnapshot get lyricsOutput => _lyricsOutput;
 
   /// 播放进度的**窄通知开关**（Lite 装配打开；Qt HUD 路径保持旧行为）。
   ///
@@ -3736,33 +3752,34 @@ class BasicController extends ChangeNotifier
     );
   }
 
-  void _syncLyricon() {
-    final publisher = _lyricon;
-    if (publisher == null || !publisher.enabled) return;
+  LyricsOutputSnapshot _buildLyricsOutputSnapshot(BasicViewState view) {
     final audio = _audio.state;
     final current = _player.current;
-    final id = _text(current['id']);
-    if (id.isEmpty || _player.loading || _player.failed ||
+    if (_text(current['id']).isEmpty ||
+        _player.loading ||
+        _player.failed ||
         (audio.generation != 0 && audio.generation != _activeGeneration) ||
-        audio.error.isNotEmpty || audio.completed) {
-      publisher.sync(track: null);
-      return;
+        audio.error.isNotEmpty ||
+        audio.completed) {
+      return LyricsOutputSnapshot.empty;
     }
     final trackKey = LyricsController.trackKey(current);
-    final track = _playingTrackOf();
     final lyrics = _lyrics;
-    final matchingLyrics = lyrics?.document['trackKey'] == trackKey;
-    publisher.sync(
-      track: (
-        id: trackKey,
-        title: track?.title ?? _text(current['title']),
-        artist: track?.artist ?? _text(current['artist']),
-      ),
-      document: matchingLyrics ? _richPlaybackLyrics ?? lyrics?.document : null,
-      offsetMs: matchingLyrics ? lyrics?.offsetMs ?? 0 : 0,
-      durationMs: audio.durationMs > 0 ? audio.durationMs : _number(current['duration']),
-      positionMs: audio.positionMs,
+    final matching = lyrics != null && lyrics.document['trackKey'] == trackKey;
+    final duration = audio.durationMs > 0
+        ? audio.durationMs
+        : _number(current['duration']);
+    return LyricsOutputSnapshot(
+      trackKey: trackKey,
+      title: view.playingTrack?.title ?? _text(current['title']),
+      artist: view.playingTrack?.artist ?? _text(current['artist']),
+      durationMs: duration.isFinite ? duration.round() : 0,
+      positionMs: audio.positionMs.isFinite ? audio.positionMs.round() : 0,
+      offsetMs: matching ? lyrics.offsetMs : 0,
       playing: audio.playing && !audio.buffering,
+      document: matching ? _lyricDoc : LyricsOutputDocument.empty,
+      lyricIndex: matching ? lyrics.index : -1,
+      lyricsPreviewId: view.lyricsPreviewId,
     );
   }
 
@@ -4059,6 +4076,7 @@ class BasicController extends ChangeNotifier
     _player.removeListener(_onPlayerChanged);
     _lyrics?.removeListener(_onLyricsChanged);
     _audio.removeListener(_onAudioStateChanged);
+    _lyricsOutputs.clear();
     _lyricon?.setEnabled(false);
     unawaited(_mediaSession?.dispose() ?? Future<void>.value());
     _mediaSession = null;
@@ -5109,10 +5127,11 @@ class BasicController extends ChangeNotifier
       // 等 LyricsController.create 期间已被新的 play 取代：旧的一份不许再写歌词状态。
       return;
     }
-    _richPlaybackLyrics = null;
-    lyrics.load(track);
-    _lyricDoc = BasicLyricsDocument.empty;
+    _lyricDoc = LyricsOutputDocument.empty;
     _clearPreviewLyrics();
+    // `lyrics.load` may synchronously publish; clear old lines first so no output
+    // snapshot pairs the incoming track with stale lyrics.
+    lyrics.load(track);
     _publish();
     final String id = _text(track['id']);
     if (id.isEmpty) {
@@ -5155,9 +5174,7 @@ class BasicController extends ChangeNotifier
       }
       if (sourceUrl.isEmpty) {
         _player.fail(
-          gateway == null
-              ? _noSourceMessage
-              : _remotePlaybackUrlMissingMessage,
+          gateway == null ? _noSourceMessage : _remotePlaybackUrlMissingMessage,
           generation: generation,
         );
         return;
@@ -5171,13 +5188,9 @@ class BasicController extends ChangeNotifier
       unawaited(_mediaSession?.ensureStarted() ?? Future<bool>.value(false));
       _player.playbackStarted(generation: generation);
       if (gateway != null) {
-        unawaited(
-          _loadPlaybackRemoteLyrics(gateway, track, generation),
-        );
+        unawaited(_loadPlaybackRemoteLyrics(gateway, track, generation));
       } else {
-        unawaited(
-          _loadLyrics(track, trackKey, generation, lyricUrl),
-        );
+        unawaited(_loadLyrics(track, trackKey, generation, lyricUrl));
       }
     } on Object catch (error) {
       _player.fail(_messageOf(error), generation: generation);
@@ -5185,7 +5198,8 @@ class BasicController extends ChangeNotifier
   }
 
   bool _isPlaybackRequestCurrent(String trackKey, int generation) =>
-      !_disposed && _activeGeneration == generation &&
+      !_disposed &&
+      _activeGeneration == generation &&
       LyricsController.trackKey(_player.current) == trackKey;
 
   void _rememberDetail(SirenSongDetail detail) {
@@ -5240,9 +5254,14 @@ class BasicController extends ChangeNotifier
     Map<String, Object?> track,
     int generation,
   ) async {
-    final Map<String, Object?>? document =
-        await _fetchRemoteLyrics(gateway, track);
-    if (!_isPlaybackRequestCurrent(LyricsController.trackKey(track), generation)) {
+    final Map<String, Object?>? document = await _fetchRemoteLyrics(
+      gateway,
+      track,
+    );
+    if (!_isPlaybackRequestCurrent(
+      LyricsController.trackKey(track),
+      generation,
+    )) {
       return;
     }
     if (document != null) {
@@ -5268,15 +5287,15 @@ class BasicController extends ChangeNotifier
       }
       return;
     }
-    _lyricDoc = parsed;
-    // Keep word timings for Android without changing the line-only HUD model.
-    _richPlaybackLyrics = validLyricsDocument(document) ? document : null;
+    final timeline = parsed.toLyricsDocument(source: _providerDisplayName());
+    // Keep the original word timings alongside the line-only HUD projection.
+    _lyricDoc = LyricsOutputDocument(
+      parsed.lines,
+      richDocument: validLyricsDocument(document) ? document : timeline,
+    );
     final LyricsController? lyrics = _lyrics;
     if (lyrics != null) {
-      lyrics.accept(
-        parsed.toLyricsDocument(source: _providerDisplayName()),
-        track,
-      );
+      lyrics.accept(timeline, track);
       lyrics.sync(_number(_player.state['position']));
     }
     _publish();
@@ -5320,8 +5339,9 @@ class BasicController extends ChangeNotifier
           timed: true,
         );
       }
-      _lyricDoc = document;
-      lyrics.accept(document.toLyricsDocument(), track);
+      final timeline = document.toLyricsDocument();
+      _lyricDoc = LyricsOutputDocument(document.lines, richDocument: timeline);
+      lyrics.accept(timeline, track);
       lyrics.sync(_number(_player.state['position']));
       _publish();
     } on SirenException catch (error) {
@@ -5329,7 +5349,7 @@ class BasicController extends ChangeNotifier
         return;
       }
       // 真实错误上屏（例如 '塞壬唱片资源请求失败（HTTP 500）'），不吞成"无歌词"。
-      _lyricDoc = BasicLyricsDocument.empty;
+      _lyricDoc = LyricsOutputDocument.empty;
       lyrics.status = 'empty';
       lyrics.message = error.message;
       _publish();
@@ -5337,7 +5357,7 @@ class BasicController extends ChangeNotifier
   }
 
   void _applyEmptyLyrics(LyricsController lyrics) {
-    _lyricDoc = BasicLyricsDocument.empty;
+    _lyricDoc = LyricsOutputDocument.empty;
     lyrics.status = 'empty';
     lyrics.message = sirenEmptyLyricsMessage;
     _publish();
@@ -5520,13 +5540,18 @@ class BasicController extends ChangeNotifier
       localPlaylists: _localPlaylists,
     );
     _state = next;
+    // Both adapters see this exact event, even when UI notifications are narrowed.
+    final output = _buildLyricsOutputSnapshot(next);
+    _lyricsOutput = output;
+    for (final sink in _lyricsOutputs) {
+      sink.publish(output);
+    }
     // 窄通道与快照逐拍同步（值相等时 ValueNotifier 自身静默，不产生额外重建）。
     playbackPosition.value = (
       positionMs: next.positionMs,
       durationMs: next.durationMs,
     );
     lyricLineIndex.value = next.lyricIndex;
-    _syncLyricon();
     // [perf] 进度窄通知：播放 tick 每 100ms 只推 position/duration/歌词行三个值。
     // 其余字段全等时（previous.sameVisualAs(next)）不惊动全树——监听者的
     // setState/重建风暴是滚动掉帧的主因；进度消费方走上面两个 ValueNotifier，

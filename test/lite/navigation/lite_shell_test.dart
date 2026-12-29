@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rhine_music_database/basic/basic_art_cache.dart';
 import 'package:rhine_music_database/basic/basic_models.dart';
@@ -108,6 +108,13 @@ void main() {
     ];
     expect(tabXs, orderedEquals([...tabXs]..sort()));
     expect(tester.getBottomLeft(find.text('ARCHIVE')).dy, lessThan(560 - 24));
+    final Rect safePad = tester.getRect(
+      find.byKey(const ValueKey<String>('lite-bottom-safe-padding')),
+    );
+    expect(safePad.left, 0);
+    expect(safePad.right, 393);
+    expect(safePad.bottom, 560);
+    expect(safePad.height, 24);
 
     await tester.tap(find.text('设置'));
     await tester.pumpAndSettle();
@@ -124,6 +131,10 @@ void main() {
     // [boot] 详情期间播放条/底栏是 Offstage 隐藏（保持挂载）：默认 finder
     // 跳过 offstage（行为同移除），skipOffstage 证明仍存活、状态不重置。
     expect(find.byKey(_bar, skipOffstage: false), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('lite-bottom-safe-padding')),
+      findsNothing,
+    );
     expect(find.text('ARCHIVE'), findsNothing);
     expect(find.text('ARCHIVE', skipOffstage: false), findsOneWidget);
     final Rect detail = tester.getRect(find.byKey(_content));

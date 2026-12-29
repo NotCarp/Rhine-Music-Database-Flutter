@@ -1,13 +1,16 @@
 // [file] lite_app.dart - 区块索引: [app] [boot] [refresh] [pages] [details]
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
-import 'package:flutter/foundation.dart' show ValueListenable, kDebugMode;
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, ValueListenable, defaultTargetPlatform, kDebugMode, kIsWeb;
+import 'package:material_ui/material_ui.dart';
 
 import '../../basic/basic_art_cache.dart';
 import '../../basic/basic_index_worker.dart';
 import '../../basic/basic_models.dart';
+import '../../basic/platform_playback.dart';
 import '../../basic/basic_player_preferences.dart';
 import '../../basic/siren_controller.dart';
 import '../../core/mode/mode_store.dart';
@@ -27,6 +30,7 @@ import '../../plugin/plugin_manager.dart';
 import '../../domain/comments/comment_controller.dart';
 import '../../plugin/plugin_models.dart';
 import '../../platform/capability_matrix.dart';
+import '../../platform/ohos_platform_services.dart';
 import '../../provider/platform_switcher.dart';
 import '../../provider/plugin_bridge.dart';
 import '../../provider/plugin_gateway.dart';
@@ -38,6 +42,7 @@ import '../../provider/provider_service.dart';
 import '../navigation/lite_navigation.dart';
 import '../audio/lite_audio_link.dart';
 import '../audio/lite_audio_ports.dart';
+import '../audio/lite_audio_spectrogram.dart';
 import '../audio/pages/lite_audio_settings_page.dart';
 import '../audio/flick/lite_flick_audio_port.dart';
 import '../audio/flick/lite_flick_dsp_port.dart';
@@ -50,6 +55,8 @@ import '../pages/lite_player_page.dart';
 import '../pages/lite_plugins_page.dart';
 import '../pages/lite_search_page.dart';
 import '../pages/lite_settings_page.dart';
+import '../status_bar_lyrics/status_bar_lyrics_platform.dart';
+import '../status_bar_lyrics/status_bar_lyrics_source.dart';
 import '../widgets/lite_controls.dart';
 import '../widgets/lite_detail_dismiss.dart';
 import '../widgets/lite_detail_flight.dart';
@@ -67,30 +74,31 @@ class LiteApp extends StatefulWidget {
   const LiteApp({
     super.key,
     this.pluginManager,
+    this.pluginRootResolver,
     this.modeStore,
     this.settingsPort,
     this.mediaSessionPort,
     this.lyriconPort,
     this.pluginBridge,
     this.gallery,
+    this.statusBarLyricsPort,
   });
 
   final PluginManager? pluginManager;
+  final Future<Directory?> Function()? pluginRootResolver;
   final ModeStore? modeStore;
   final BasicSettingsPort? settingsPort;
   final MediaSessionPort? mediaSessionPort;
-
-  /// Tests can inject a port without probing the Android host.
   final LyriconPort? lyriconPort;
-
   final PluginBridgeClient? pluginBridge;
   final GalleryPort? gallery;
+  final StatusBarLyricsPort? statusBarLyricsPort;
 
   @override
   State<LiteApp> createState() => _LiteAppState();
 }
 
-class _LiteAppState extends State<LiteApp> {
+class _LiteAppState extends State<LiteApp> with WidgetsBindingObserver {
   final LiteNavigation _navigation = LiteNavigation('archive');
 
   /// [flight] 播放条注册的实时捕获函数：详情退场时按当前播放曲目重新捕获
@@ -100,19 +108,28 @@ class _LiteAppState extends State<LiteApp> {
   late final BasicSettingsPort _port =
       widget.settingsPort ?? SharedPreferencesBasicSettingsPort();
   late final PluginManager _plugins =
-      widget.pluginManager ?? PluginManager(reloadRuntime: _bridge.restart);
+      widget.pluginManager ??
+      PluginManager(
+        rootResolver: widget.pluginRootResolver,
+        reloadRuntime: _bridge.restart,
+      );
   late final PluginBridgeClient _bridge =
       widget.pluginBridge ?? PluginBridgeClient();
   late final LiteFlickDspPort _flickDsp = LiteFlickDspPort();
-  late final LiteFlickAudioPort _audio = LiteFlickAudioPort(
-    beforePlay: _flickDsp.applyStaged,
-    afterPlay: _flickDsp.reapplyAfterEngineStart,
-  );
+  late final BasicAudioPort _audio =
+      !kIsWeb && defaultTargetPlatform.name == 'ohos'
+          ? OhosLiteAudioPort()
+          : LiteFlickAudioPort(
+              beforePlay: _flickDsp.applyStaged,
+              afterPlay: _flickDsp.reapplyAfterEngineStart,
+            );
+  late final bool _ohos = !kIsWeb && defaultTargetPlatform.name == 'ohos';
   late final LiteAudioLink _audioLink = LiteAudioLink(
     audio: _audio,
     storage: _port,
-    dsp: _flickDsp,
-    uac2: MethodChannelLiteUac2(),
+    dsp: _ohos ? const OhosLiteDspPort() : _flickDsp,
+    uac2: _ohos ? const OhosLiteUac2Port() : MethodChannelLiteUac2(),
+    spectrogram: MethodChannelLiteAudioSpectrogram(),
   );
   late final BasicPlayerPreferences _preferences = BasicPlayerPreferences(
     _port,
@@ -128,8 +145,11 @@ class _LiteAppState extends State<LiteApp> {
     collectionStore: _collections,
     collections: _collections,
     preferences: _preferences,
-    mediaSessionPort: widget.mediaSessionPort ?? MethodChannelMediaSession(),
+    mediaSessionPort:
+        widget.mediaSessionPort ??
+        (_ohos ? OhosMediaSessionPort() : MethodChannelMediaSession()),
     lyriconPort: widget.lyriconPort,
+    lyricsOutputSink: _statusBarLyricsOutput,
     indexPool: BasicLibraryIndexPool(),
     // [perf] 播放 tick 的 10Hz 进度只走窄通道（playbackPosition/lyricLineIndex），
     // 不再 notifyListeners 全树重建；列表滚动不再被播放进度拍打断。
@@ -140,6 +160,12 @@ class _LiteAppState extends State<LiteApp> {
     controller: _controller,
     playerPreferences: _preferences,
   );
+  late final StatusBarLyricsPort _statusBarLyrics =
+      widget.statusBarLyricsPort ?? MethodChannelStatusBarLyricsPort();
+  late final StatusBarLyricsOutputDispatcher? _statusBarLyricsOutput =
+      _statusBarLyricsSupported
+      ? StatusBarLyricsOutputDispatcher(_statusBarLyrics)
+      : null;
 
   /// 通用 CLI 终端环境端口：挂在现有插件桥的 `/native/cli/<op>` 路由下。
   late final CliPort _cliPort = PluginBridgeCliPort();
@@ -163,6 +189,9 @@ class _LiteAppState extends State<LiteApp> {
   bool _ready = false;
   bool _closing = false;
   Object? _error;
+  bool _statusBarLyricsEnabled = false;
+  int _statusBarConfigRevision = 0;
+  StreamSubscription<StatusBarLyricsConfig>? _statusBarLyricsSubscription;
   String? _installedSignature;
   int _registryGeneration = 0;
   int _detailGeneration = 0;
@@ -170,10 +199,13 @@ class _LiteAppState extends State<LiteApp> {
   int? _libraryEntryLane;
 
   ProviderDescriptor? get _descriptor => _service?.current;
+  bool get _statusBarLyricsSupported =>
+      defaultTargetPlatform == TargetPlatform.android;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     // [perf] 多页封面需要稳定的内存预算，避免默认缓存频繁逐出后重新解码。
     PaintingBinding.instance.imageCache
       ..maximumSize = 300
@@ -183,6 +215,14 @@ class _LiteAppState extends State<LiteApp> {
     _controller.addListener(_barVisibleChanged);
     _settings.addListener(_settingsChanged);
     _plugins.addListener(_pluginsChanged);
+    if (_statusBarLyricsSupported) {
+      _statusBarLyricsSubscription = _statusBarLyrics.configChanges.listen(
+        _statusBarLyricsConfigChanged,
+        onError: (Object _, StackTrace _) {},
+      );
+      unawaited(_refreshStatusBarLyricsState());
+      _statusBarLyricsOutput?.publish(_controller.lyricsOutput);
+    }
     unawaited(_start());
   }
 
@@ -200,6 +240,47 @@ class _LiteAppState extends State<LiteApp> {
 
   void _settingsChanged() {
     if (mounted) setState(() {});
+  }
+
+  void _statusBarLyricsConfigChanged(StatusBarLyricsConfig config) {
+    if (!mounted || _closing) return;
+    // Do not let a delayed read override an event from the settings engine.
+    _statusBarConfigRevision++;
+    if (_statusBarLyricsEnabled != config.enabled) {
+      setState(() => _statusBarLyricsEnabled = config.enabled);
+    }
+  }
+
+  Future<void> _refreshStatusBarLyricsState() async {
+    final revision = ++_statusBarConfigRevision;
+    try {
+      final config = await _statusBarLyrics.readConfig();
+      if (revision == _statusBarConfigRevision) {
+        _statusBarLyricsConfigChanged(config);
+      }
+    } on Object catch (error) {
+      if (kDebugMode) {
+        debugPrint('status_bar_lyrics read failed: ${error.runtimeType}');
+      }
+    }
+  }
+
+  Future<void> _openStatusBarLyrics(BuildContext context) async {
+    if (!_statusBarLyricsSupported) return;
+    try {
+      await _statusBarLyrics.openSettings();
+    } on Object catch (error) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              '无法打开状态栏歌词设置：${statusBarLyricsErrorText(error)}',
+            ),
+          ),
+        );
+    }
   }
 
   Future<void> _start() async {
@@ -975,6 +1056,7 @@ class _LiteAppState extends State<LiteApp> {
   @override
   void dispose() {
     _closing = true;
+    WidgetsBinding.instance.removeObserver(this);
     _plugins.removeListener(_pluginsChanged);
     // [plugins] 市场/安装事务可在离开页面后继续，生命周期由进程持有。
     _closeLogin();
@@ -985,11 +1067,21 @@ class _LiteAppState extends State<LiteApp> {
     _controller.removeListener(_themeChanged);
     _controller.removeListener(_barVisibleChanged);
     _controller.dispose();
+    unawaited(_statusBarLyricsSubscription?.cancel());
     _settings.removeListener(_settingsChanged);
     _settings.dispose();
     _navigation.dispose();
     unawaited(_audioLink.shutdown());
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed || _closing) return;
+    unawaited(_settings.refreshLyriconEnvironment());
+    if (!_statusBarLyricsSupported) return;
+    unawaited(_refreshStatusBarLyricsState());
+    _statusBarLyricsOutput?.replay(_controller.lyricsOutput);
   }
 
   @override
@@ -1146,12 +1238,21 @@ class _LiteAppState extends State<LiteApp> {
               ),
             ),
             onAudioSettings: _openAudioSettings,
+            onStatusBarLyrics: () => _openStatusBarLyrics(context),
+            statusBarLyricsEnabled: _statusBarLyricsEnabled,
+            showStatusBarLyrics: _statusBarLyricsSupported,
             modeControl: widget.modeStore == null
                 ? const LiteModeSetting()
                 : LiteModeSetting(store: widget.modeStore!),
           ),
           onRefresh: _refreshSettings,
-          revision: (descriptor, _login, _login?.state, _restoring),
+          revision: (
+            descriptor,
+            _login,
+            _login?.state,
+            _restoring,
+            _statusBarLyricsEnabled,
+          ),
         ),
       ],
       playerBarVisible: _playerBarVisible,

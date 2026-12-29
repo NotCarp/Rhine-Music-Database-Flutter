@@ -193,6 +193,53 @@ class LyriconDocumentTest {
         assertNull(both(larger, Long.MAX_VALUE).lyrics)
     }
 
+    @Test
+    fun extraOffsetAndSeqEnvelopeValidateIdenticallyForChannelAndJni() {
+        val doc = """{"version":1,"timing":"line","offsetMs":150,"lines":[
+          {"startMs":1000,"text":"first"},
+          {"startMs":2000,"text":"second"}
+        ]}"""
+        val args = mapOf(
+            "seq" to 7,
+            "id" to "track",
+            "title" to "Title",
+            "artist" to "Artist",
+            "durationMs" to 5000,
+            "offsetMs" to 350.0,
+            "document" to doc,
+        )
+        val (input, seq) = checkNotNull(LyriconDocument.trackInputFromChannel(args))
+        assertEquals(7L, seq)
+        assertEquals(350.0, input.offsetMs, 0.0)
+        val fromChannel = checkNotNull(LyriconDocument.fromChannel(args))
+        val fromJni = LyriconDocument.song("track", "Title", "Artist", 5000L, doc, 350.0)
+        assertEquals(fromJni, fromChannel)
+        assertEquals(listOf(500L, 1500L), fromChannel.lyrics?.map { it.begin })
+        assertNull(LyriconDocument.trackInputFromChannel(args + ("offsetMs" to Double.NaN)))
+        assertNull(LyriconDocument.trackInputFromChannel(args + ("offsetMs" to Double.POSITIVE_INFINITY)))
+        assertNull(LyriconDocument.trackInputFromChannel(args + ("offsetMs" to Double.NEGATIVE_INFINITY)))
+        assertNull(LyriconDocument.trackInputFromChannel(args + ("offsetMs" to Float.NaN)))
+        assertNull(LyriconDocument.trackInputFromChannel(args + ("offsetMs" to Float.POSITIVE_INFINITY)))
+        assertNull(LyriconDocument.trackInputFromChannel(args + ("offsetMs" to Float.NEGATIVE_INFINITY)))
+        assertNull(LyriconDocument.trackInputFromChannel(args + ("offsetMs" to "100")))
+        assertNull(LyriconDocument.trackInputFromChannel(args + ("seq" to -1)))
+        val overflowDoc = doc.replace("150", "2147483647")
+        assertNull(LyriconDocument.song("track", "Title", "Artist", 5000L, overflowDoc, 1.0).lyrics)
+
+        val oversized = args + mapOf(
+            "id" to "i".repeat(4_096),
+            "title" to "t".repeat(4_096),
+            "artist" to "a".repeat(4_096),
+            "document" to "x".repeat(LyriconPayload.MAX_DOCUMENT_CHARS + 1),
+        )
+        val (bounded, _) = checkNotNull(LyriconDocument.trackInputFromChannel(oversized))
+        assertEquals(2_048, bounded.id.length)
+        assertEquals(2_048, bounded.title.length)
+        assertEquals(2_048, bounded.artist.length)
+        assertNull(bounded.document)
+        assertNull(LyriconDocument.fromChannel(oversized)?.lyrics)
+    }
+
     private fun document(rows: String) = """{"version":1,"timing":"word","lines":[$rows]}"""
 
     private fun both(document: String, duration: Long = 2000L): Song {

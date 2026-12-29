@@ -17,11 +17,41 @@ enum Catalog {
     }()
     private static var cachedCountryCode: String?
     private static var cachedSubscription: (canPlay: Bool, expires: Date)?
+    @MainActor private static var cachedAudioVariants = [String: [String]]()
 
     static func clearSongs() {
         songs.removeAllObjects()
         cachedCountryCode = nil
         cachedSubscription = nil
+        Task { @MainActor in
+            cachedAudioVariants.removeAll()
+        }
+    }
+
+    /// 按纯数字目录 ID 查询扩展字段 audioVariants（macOS 实时播放音质缺失时的回退来源）。
+    @MainActor
+    static func fetchAudioVariants(_ id: String) async -> [String] {
+        guard !id.isEmpty, id.count <= 20, id.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let safeID = try? Resources.identifier(id) else {
+            return []
+        }
+        if let cached = cachedAudioVariants[safeID] {
+            return cached
+        }
+        do {
+            let country = try await countryCode()
+            let response = try await fetch(
+                "/v1/catalog/\(country)/songs/\(safeID)",
+                ["extend": "audioVariants"],
+                cacheSongs: false
+            )
+            let variants = response.rows.first?.object("attributes")["audioVariants"] as? [String] ?? []
+            cachedAudioVariants[safeID] = variants
+            return variants
+        } catch {
+            // 音质扩展查询失败不影响正常播放。
+            return []
+        }
     }
 
     static func countryCode() async throws -> String {
@@ -49,6 +79,35 @@ enum Catalog {
 
     static func cachedSong(_ id: String) -> Song? {
         songs.object(forKey: id as NSString)?.song
+    }
+
+    static func evictSong(_ id: String) {
+        songs.removeObject(forKey: id as NSString)
+    }
+
+    static func evictSongs(for track: Object) {
+        for id in (try? Resources.playbackIDs(track)) ?? [] {
+            evictSong(id)
+        }
+    }
+
+    /// 通过原生 MusicCatalogResourceRequest 拉取目录歌曲，失败时回退 REST fetchSong。
+    static func fetchNativeSong(_ id: String) async throws -> Song {
+        do {
+            let request = MusicCatalogResourceRequest<Song>(
+                matching: \.id,
+                equalTo: MusicItemID(try Resources.identifier(id))
+            )
+            if let song = try await request.response().items.first, song.playParameters != nil {
+                remember(song, id: id)
+                return song
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // 原生目录请求失败时回退 REST 获取，避免单一路径瞬态异常阻塞重试。
+        }
+        return try await fetchSong(id)
     }
 
     // The queue caller batches at most 50 tracks. Avoid a request per track,
@@ -166,6 +225,35 @@ enum Catalog {
         }
         if cacheSongs && result.rows.count > 1 { rememberSongs(result.rows) }
         return result
+    }
+
+    /// 专用于受控 DELETE 请求（如取消歌曲喜爱评级），避免向 fetch 暴露任意 HTTP 方法。
+    static func delete(_ path: String, _ params: [String: String] = [:]) async throws {
+        try Task.checkCancellation()
+        guard var url = URLComponents(string: path), url.scheme == nil, url.host == nil,
+            url.path.hasPrefix("/v1/")
+        else { throw MusicFailure.invalid }
+        url.scheme = "https"
+        url.host = "api.music.apple.com"
+        if !params.isEmpty {
+            url.queryItems = params.map { URLQueryItem(name: $0.key, value: $0.value) }
+            url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        }
+        guard let address = url.url else { throw MusicFailure.invalid }
+        var request = URLRequest(url: address, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
+        request.httpMethod = "DELETE"
+        let response = try await MusicDataRequest(urlRequest: request).response()
+        try Task.checkCancellation()
+        switch response.urlResponse.statusCode {
+        case 200...299:
+            return
+        case 401, 403:
+            throw MusicFailure.message("请检查 Apple Music 授权、订阅和应用签名配置。")
+        case 429:
+            throw MusicFailure.message("Apple Music 请求过于频繁，请稍后重试。")
+        default:
+            throw MusicFailure.message("Apple Music 请求失败（\(response.urlResponse.statusCode)）")
+        }
     }
 
     private static func rememberSongs(_ rows: [Object]) {
@@ -368,12 +456,17 @@ enum Catalog {
                     description: "由外部歌单分享链接导入（PlaylistOut）"
                 )
             }
+            let addFavoriteToLibrary = ref["addFavoriteToLibrary"] as? Bool ?? false
+            let addPlaylistToLibrary = ref["addPlaylistToLibrary"] as? Bool ?? false
             let result = try await PlaylistImporter.addSingleTrack(
                 catalogId: catalogId,
                 title: title,
                 target: target,
                 existingPlaylistID: existingPlaylistID.isEmpty ? nil : existingPlaylistID,
-                backend: AppleMusicImportBackend()
+                backend: AppleMusicImportBackend(
+                    addFavoriteSongsToLibrary: addFavoriteToLibrary,
+                    addPlaylistSongsToLibrary: addPlaylistToLibrary
+                )
             )
             return ["createdPlaylistID": result.createdPlaylistID ?? ""]
         default: throw MusicFailure.message("Apple Music 未提供此操作。")

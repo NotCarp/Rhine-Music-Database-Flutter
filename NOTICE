@@ -232,8 +232,10 @@ Android 包使用 `third_party/lyricon-api` 子模块的 Lyricon SDK 0.1.85，
 provider 在构建副本中应用 `patches/lyricon-api/0001-remote-player.patch`，
 修改 `AidlRemotePlayer.kt` 的共享内存管理、连接切换与发送结果处理。
 三个组件均来自
-https://github.com/tomakino/lyricon-api ，采用 Apache License 2.0；
-完整上游许可证位于 `android/app/src/main/assets/licenses/Lyricon-LICENSE.txt`，并收入 Android APK。
+https://github.com/tomakino/lyricon-api ，其源码标注 Copyright 2026 Proify, Tomakino，
+采用 Apache License 2.0。固定源码提交未附独立 LICENSE 文件；Android APK 随附的
+`assets/licenses/Lyricon-LICENSE.txt` 是标准 Apache 许可全文（附录为标准示例），
+`assets/licenses/Lyricon-NOTICE.txt` 列出此 SDK 的版权、源码版本及补丁说明。
 
 ## Flick
 

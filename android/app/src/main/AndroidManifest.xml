@@ -16,6 +16,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- media-kit WakeLockManager 在真实播放期间持有 PARTIAL_WAKE_LOCK。 -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 状态栏歌词：Lite 设置页按需进入系统悬浮窗授权，未授权时不挂载浮窗。 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- 相册写入（详情页长按封面保存）：API 29+ 走 MediaStore scoped storage
          无需权限；API 28（minSdk）写共享存储需要这条运行时权限，通道在首次
          保存时按需请求，被拒不阻塞（Dart 侧收到失败提示）。 -->
@@ -58,7 +60,11 @@
             </intent-filter>
         </activity>
         <!-- FullMode 是独立 QtActivity：不创建 Flutter engine，也不挂平台视图。
-             Flutter 入口只负责选择模式，随后把窗口和业务权威完整交给 Qt。 -->
+             Flutter 入口只负责选择模式，随后把窗口和业务权威完整交给 Qt。
+             targetSdk 37（Android 17）起，大屏（sw>=600dp）上系统忽略 screenOrientation /
+             resizeableActivity / setRequestedOrientation 限制，且不再接受
+             PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY 停用开关；FullMode 跟随系统旋转
+             （代码运行时也请求 FULL_USER），布局由 Qt responsive HUD 随窗口尺寸重排。 -->
         <activity
             android:name=".MainActivity"
             android:exported="false"
@@ -68,9 +74,6 @@
             android:enableOnBackInvokedCallback="true"
             android:hardwareAccelerated="true"
             android:launchMode="singleTop">
-            <property
-                android:name="android.window.PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY"
-                android:value="true" />
             <meta-data
                 android:name="android.app.lib_name"
                 android:value="RhineMusicDatabase" />
@@ -87,10 +90,22 @@
                 android:name="io.flutter.embedding.android.NormalTheme"
                 android:resource="@style/NormalTheme" />
         </activity>
+        <activity
+            android:name=".lite.StatusBarLyricsActivity"
+            android:exported="false"
+            android:theme="@style/LaunchTheme"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|navigation|mcc|mnc|density|uiMode"
+            android:enableOnBackInvokedCallback="false"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize">
+            <meta-data
+                android:name="io.flutter.embedding.android.NormalTheme"
+                android:resource="@style/NormalTheme" />
+        </activity>
         <!-- 常驻前台播放服务：锁屏 / 通知 / 耳机键的宿主。
              对应 Qt/android/AndroidManifest.xml:143-147（RhineMediaService 条目）：
              exported=false 只允许本应用启动；foregroundServiceType="mediaPlayback"
-             与 FOREGROUND_SERVICE_MEDIA_PLAYBACK 权限配对，满足 targetSdk 36 的类型要求。
+             与 FOREGROUND_SERVICE_MEDIA_PLAYBACK 权限配对，满足 targetSdk 37 的类型要求。
              stopWithTask 保持默认 false（Qt 注释 :136-142）：从最近任务滑掉界面不销毁服务，
              媒体控件与后台播放继续存活。 -->
         <service
@@ -114,6 +129,8 @@
 
          In particular, this is used by the Flutter engine in io.flutter.plugin.text.ProcessTextPlugin. -->
     <queries>
+        <package android:name="com.lidesheng.hyperlyric" />
+        <package android:name="io.github.proify.lyricon" />
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>

@@ -3,6 +3,7 @@ package rhine.music.database.lyricon
 import io.github.proify.lyricon.lyric.model.Song
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.Executor
@@ -242,6 +243,7 @@ class LyriconPublisherTest {
         h.publisher.setEnabled(owner, true)
         h.drain()
         repeat(2) { h.callback.single()(LyriconConnection.TIMEOUT) }
+        assertEquals(1, h.worker.pending.size)
         h.publisher.setSong(owner, song("a"))
         h.drain()
         assertEquals(listOf("register:timeout"), h.warnings)
@@ -439,6 +441,284 @@ class LyriconPublisherTest {
         assertEquals(listOf("song:a", "position:0", "playing:true", "position:2147483647"), h.events)
     }
 
+    @Test
+    fun submitTrackDefersDocumentParsingToWorkerAndCoalescesBursts() {
+        var parseCount = 0
+        val h = Harness(resolveSong = { input ->
+            parseCount++
+            LyriconDocument.song(
+                input.id, input.title, input.artist, input.durationMs, input.document, input.offsetMs,
+            )
+        })
+        val owner = h.connect()
+        for (i in 1..200) {
+            val doc = """{"version":1,"timing":"line","lines":[{"startMs":0,"text":"line $i"}]}"""
+            assertTrue(
+                h.publisher.submitTrack(
+                    owner, i.toLong(), LyriconTrackInput("same", "Title", "Artist", 10_000L, doc, 50.0),
+                ),
+            )
+        }
+        // Zero parsing on caller thread; only the single latest snapshot is parsed on worker.
+        assertEquals(0, parseCount)
+        assertEquals(1, h.worker.pending.size)
+        h.drain()
+        assertEquals(1, parseCount)
+        assertEquals(listOf("song:same"), h.events)
+    }
+
+    @Test
+    fun monotonicSeqDropsStaleSnapshotsAndNewEpochResetsSeq() {
+        val h = Harness()
+        val owner = h.connect()
+        assertTrue(
+            h.publisher.submitTrack(
+                owner, 10L, LyriconTrackInput("track-new", "New", "Artist", 5_000L, null),
+            ),
+        )
+        // Stale lower sequence track, clear and playback must all be ignored.
+        assertTrue(
+            h.publisher.submitTrack(
+                owner, 9L, LyriconTrackInput("track-old", "Old", "Artist", 5_000L, null),
+            ),
+        )
+        assertTrue(h.publisher.clearTrack(owner, 10L))
+        assertTrue(h.publisher.submitPlayback(owner, 5L, LyriconPlayback(true, 100L)))
+        assertTrue(h.publisher.submitPlayback(owner, 11L, LyriconPlayback(true, 250L)))
+        h.drain()
+        assertEquals(3L, h.publisher.staleDroppedCount())
+        assertEquals(listOf("song:track-new", "position:250", "playing:true"), h.events)
+
+        // New owner starts a fresh epoch and accepts seq = 1.
+        val nextOwner = h.attach()
+        h.publisher.setEnabled(nextOwner, true)
+        h.drain()
+        h.ready()
+        h.events.clear()
+        assertTrue(
+            h.publisher.submitTrack(
+                nextOwner, 1L, LyriconTrackInput("fresh", "Fresh", "Artist", 3_000L, null),
+            ),
+        )
+        h.drain()
+        assertEquals(listOf("song:fresh"), h.events)
+    }
+
+    @Test
+    fun negativeSequencesAreRejectedBeforeEnteringDesiredState() {
+        val h = Harness()
+        val owner = h.connect()
+        val input = LyriconTrackInput("new", "New", "Artist", 3_000L, null)
+
+        assertFalse(h.publisher.submitTrack(owner, -1L, input))
+        assertFalse(h.publisher.submitTrack(owner, 1L, input.copy(offsetMs = Double.NaN)))
+        assertFalse(h.publisher.submitTrack(owner, 1L, input.copy(offsetMs = Double.POSITIVE_INFINITY)))
+        assertFalse(h.publisher.clearTrack(owner, -1L))
+        assertFalse(h.publisher.submitPlayback(owner, -1L, LyriconPlayback(true, 100L)))
+        assertTrue(h.events.isEmpty())
+
+        assertTrue(h.publisher.submitTrack(owner, 1L, input))
+        h.drain()
+        assertEquals(listOf("song:new"), h.events)
+    }
+
+    @Test
+    fun playbackWithoutTrackDoesNotConsumeSequence() {
+        val h = Harness()
+        val owner = h.connect()
+        assertFalse(h.publisher.submitPlayback(owner, 10L, LyriconPlayback(true, 100L)))
+
+        assertTrue(h.publisher.submitTrack(owner, 1L, LyriconTrackInput("new", "New", "Artist", 3_000L, null)))
+        h.drain()
+        assertEquals(listOf("song:new"), h.events)
+    }
+
+    @Test
+    fun acceptedClearSupersedesOutOfOrderTrackAndPlaybackSnapshots() {
+        val h = Harness()
+        val owner = h.connect()
+        assertTrue(
+            h.publisher.submitTrack(
+                owner, 10L, LyriconTrackInput("old", "Old", "Artist", 3_000L, null),
+            ),
+        )
+        h.drain()
+        h.events.clear()
+
+        assertTrue(h.publisher.clearTrack(owner, 12L))
+        assertTrue(
+            h.publisher.submitTrack(
+                owner, 11L, LyriconTrackInput("stale", "Stale", "Artist", 3_000L, null),
+            ),
+        )
+        assertFalse(h.publisher.submitPlayback(owner, 11L, LyriconPlayback(true, 500L)))
+        h.drain()
+        assertEquals(listOf("song:null"), h.events)
+        // Playback is rejected before sequence admission when the clear removed the track.
+        assertEquals(1L, h.publisher.staleDroppedCount())
+
+        assertTrue(
+            h.publisher.submitTrack(
+                owner, 13L, LyriconTrackInput("new", "New", "Artist", 3_000L, null),
+            ),
+        )
+        h.drain()
+        assertEquals(listOf("song:null", "song:new"), h.events)
+    }
+
+    @Test
+    fun oversizedTrackIngressDropsDocumentAndBoundsMetadataBeforeWorkerResolution() {
+        var resolved: LyriconTrackInput? = null
+        val songs = mutableListOf<Song?>()
+        val h = Harness(resolveSong = { input ->
+            resolved = input
+            LyriconDocument.song(
+                input.id, input.title, input.artist, input.durationMs, input.document, input.offsetMs,
+            )
+        })
+        h.onSong = { songs += it }
+        val owner = h.connect()
+        val input = LyriconTrackInput(
+            "i".repeat(4_096),
+            "t".repeat(4_096),
+            "a".repeat(4_096),
+            3_000L,
+            "x".repeat(LyriconPayload.MAX_DOCUMENT_CHARS + 1),
+        )
+
+        assertTrue(h.publisher.submitTrack(owner, 1L, input))
+        h.drain()
+
+        val bounded = checkNotNull(resolved)
+        assertEquals(2_048, bounded.id.length)
+        assertEquals(2_048, bounded.title.length)
+        assertEquals(2_048, bounded.artist.length)
+        assertNull(bounded.document)
+        assertEquals(1, songs.size)
+        assertNull(songs.single()?.lyrics)
+    }
+
+    @Test
+    fun resolverFailurePublishesMetadataOnlySongAndClearsOldLyrics() {
+        val h = Harness(resolveSong = { error("resolver unavailable") })
+        val songs = mutableListOf<Song?>()
+        h.onSong = { songs += it }
+        val owner = h.connect()
+        val old = LyriconDocument.song(
+            "old", "Old", "Artist", 3_000L,
+            """{"version":1,"timing":"line","lines":[{"startMs":0,"text":"old lyric"}]}""",
+        )
+        assertTrue(old.lyrics?.isNotEmpty() == true)
+        h.publisher.setSong(owner, old)
+        h.drain()
+        songs.clear()
+        h.events.clear()
+
+        assertTrue(
+            h.publisher.submitTrack(
+                owner,
+                1L,
+                LyriconTrackInput("new", "New", "Artist", 3_000L, "not used"),
+            ),
+        )
+        h.drain()
+
+        val replacement = checkNotNull(songs.single())
+        assertEquals("new", replacement.id)
+        assertNull(replacement.lyrics)
+        assertEquals(listOf("song:new"), h.events)
+        assertEquals(listOf("parseDocument:IllegalStateException"), h.warnings)
+    }
+
+    @Test
+    fun largePlayingSeekBreaksPositionRetryBackoff() {
+        val h = Harness()
+        val owner = h.connect()
+        h.publisher.setSong(owner, song("a", duration = 60_000L))
+        h.publisher.setPlayback(owner, LyriconPlayback(true, 100L))
+        h.drain()
+        h.events.clear()
+
+        h.fail["position:200"] = IllegalArgumentException("private position")
+        h.publisher.setPlayback(owner, LyriconPlayback(true, 200L))
+        h.drain()
+        assertTrue(h.hasRetry)
+
+        h.fail.clear()
+        h.publisher.setPlayback(owner, LyriconPlayback(true, 1_500L))
+        h.drain()
+        assertEquals(listOf("position:200", "position:1500"), h.events)
+        assertFalse(h.hasRetry)
+    }
+
+    @Test
+    fun largePausedSeekBreaksPositionAndSeekRetryBackoff() {
+        val h = Harness()
+        val owner = h.connect()
+        h.publisher.setSong(owner, song("a", duration = 60_000L))
+        h.publisher.setPlayback(owner, LyriconPlayback(false, 100L))
+        h.drain()
+        h.events.clear()
+
+        h.fail["position:200"] = IllegalArgumentException("private position")
+        h.publisher.setPlayback(owner, LyriconPlayback(false, 200L))
+        h.drain()
+        assertTrue(h.hasRetry)
+
+        h.fail.clear()
+        h.publisher.setPlayback(owner, LyriconPlayback(false, 1_500L))
+        h.drain()
+        assertEquals(
+            listOf("position:200", "seek:200", "position:1500", "seek:1500"),
+            h.events,
+        )
+        assertFalse(h.hasRetry)
+    }
+
+    @Test
+    fun unifiedWorkerThrottleCoalescesPlayingTicksButFlushesPauseAndSeekImmediately() {
+        val h = Harness(positionThrottleMs = 150L)
+        val owner = h.connect()
+        assertTrue(
+            h.publisher.submitTrack(
+                owner, 1L, LyriconTrackInput("a", "A", "Artist", 60_000L, null),
+            ),
+        )
+        assertTrue(h.publisher.submitPlayback(owner, 2L, LyriconPlayback(true, 100L)))
+        h.drain()
+        assertEquals(listOf("song:a", "position:100", "playing:true"), h.events)
+        h.events.clear()
+
+        // Playing updates within 150ms coalesce into a single deferred wake-up.
+        h.advanceTime(50L)
+        assertTrue(h.publisher.submitPlayback(owner, 3L, LyriconPlayback(true, 150L)))
+        h.drain()
+        h.advanceTime(50L)
+        assertTrue(h.publisher.submitPlayback(owner, 4L, LyriconPlayback(true, 200L)))
+        h.drain()
+        assertTrue(h.events.isEmpty())
+        assertTrue(h.hasThrottle)
+
+        // Flush when the 150ms window elapses.
+        h.flushThrottle()
+        assertEquals(listOf("position:200"), h.events)
+        assertFalse(h.hasThrottle)
+        h.events.clear()
+
+        // Seek jump (>= 1000ms) bypasses throttle immediately.
+        h.advanceTime(20L)
+        assertTrue(h.publisher.submitPlayback(owner, 5L, LyriconPlayback(true, 5_000L)))
+        h.drain()
+        assertEquals(listOf("position:5000"), h.events)
+        h.events.clear()
+
+        // Pause bypasses throttle immediately and emits seekTo.
+        h.advanceTime(10L)
+        assertTrue(h.publisher.submitPlayback(owner, 6L, LyriconPlayback(false, 5_010L)))
+        h.drain()
+        assertEquals(listOf("position:5010", "playing:false", "seek:5010"), h.events)
+    }
+
     private fun song(id: String, title: String = id, duration: Long = 1000L) =
         Song(id = id, name = title, duration = duration)
 
@@ -447,13 +727,23 @@ class LyriconPublisherTest {
         override fun execute(command: Runnable) { pending.addLast(command) }
     }
 
-    private class Harness {
+    private class Harness(
+        positionThrottleMs: Long = 0L,
+        resolveSong: (LyriconTrackInput) -> Song = { input ->
+            LyriconDocument.song(
+                input.id, input.title, input.artist, input.durationMs, input.document, input.offsetMs,
+            )
+        },
+    ) {
         val worker = QueueWorker()
         val warnings = mutableListOf<String>()
         val delays = mutableListOf<Long>()
         private var delayed: FutureTask<Unit>? = null
+        private var throttle: FutureTask<Unit>? = null
+        private var throttleDelayMs = 0L
         private var timeMs = 0L
         val hasRetry get() = delayed?.isDone == false
+        val hasThrottle get() = throttle?.isDone == false
         val publisher = LyriconPublisher(
             worker,
             scheduleRetry = { delay, task ->
@@ -463,7 +753,24 @@ class LyriconPublisherTest {
             },
             nowMs = { timeMs },
             warn = { operation, reason -> warnings.add("$operation:$reason") },
+            positionThrottleMs = positionThrottleMs,
+            scheduleThrottle = { delay, task ->
+                throttleDelayMs = delay
+                FutureTask(task, Unit).also { throttle = it }
+            },
+            resolveSong = resolveSong,
         )
+
+        fun advanceTime(deltaMs: Long) {
+            timeMs += deltaMs
+        }
+
+        fun flushThrottle() {
+            check(hasThrottle)
+            timeMs += throttleDelayMs
+            checkNotNull(throttle).run()
+            drain()
+        }
         val events = mutableListOf<String>()
         val callback = mutableListOf<(LyriconConnection) -> Unit>()
         val reject = mutableSetOf<String>()

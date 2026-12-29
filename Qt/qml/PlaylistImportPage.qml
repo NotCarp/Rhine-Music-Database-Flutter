@@ -352,15 +352,13 @@ Item {
                     spacing: 20
                     visible: root.landscape
 
-                    Flickable {
+                    PanelFlickable {
                         Layout.preferredWidth: Math.round((parent.width - 20) * 0.44)
                         Layout.fillHeight: true
                         contentWidth: width
                         contentHeight: leftColumn.implicitHeight + 24
-                        flickableDirection: Flickable.VerticalFlick
                         pressDelay: 0
                         clip: true
-                        boundsBehavior: Flickable.StopAtBounds
 
                         ColumnLayout {
                             id: leftColumn
@@ -382,15 +380,13 @@ Item {
                         }
                     }
 
-                    Flickable {
+                    PanelFlickable {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         contentWidth: width
                         contentHeight: rightColumn.implicitHeight + 32
-                        flickableDirection: Flickable.VerticalFlick
                         pressDelay: 0
                         clip: true
-                        boundsBehavior: Flickable.StopAtBounds
 
                         ColumnLayout {
                             id: rightColumn
@@ -406,15 +402,13 @@ Item {
                 }
 
                 // 竖屏单栏布局。
-                Flickable {
+                PanelFlickable {
                     anchors.fill: parent
                     contentWidth: width
                     contentHeight: portraitColumn.implicitHeight + 48
-                    flickableDirection: Flickable.VerticalFlick
                     pressDelay: 0
                     clip: true
                     visible: !root.landscape
-                    boundsBehavior: Flickable.StopAtBounds
 
                     ColumnLayout {
                         id: portraitColumn
@@ -524,7 +518,7 @@ Item {
                     border.width: shareInput.activeFocus ? 1.5 : 1
                     border.color: shareInput.activeFocus ? root.accentBar : root.lineColor
 
-                    Flickable {
+                    PanelFlickable {
                         anchors.fill: parent
                         anchors.margins: 10
                         contentWidth: width
@@ -564,10 +558,22 @@ Item {
 
                 Text {
                     Layout.fillWidth: true
-                    text: "仅解析公开歌单的文字元数据（通过 PlaylistOut），无需登录源平台账号。"
+                    text: "歌单链接将直接发往第三方公共解析服务 playlistout-api.lengxiqwq.com（由开源项目 Playlist Out 提供），仅解析公开歌单文字元数据，不上传 Apple 凭据或源平台账号。"
                     color: root.inkSecondary
                     font.pixelSize: 12
                     wrapMode: Text.WordWrap
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    text: "开源服务来源：github.com/LengxiQwQ/playlistout ↗"
+                    color: root.accentText
+                    font.pixelSize: 12
+                    elide: Text.ElideRight
+
+                    TapHandler {
+                        onTapped: Qt.openUrlExternally("https://github.com/LengxiQwQ/playlistout")
+                    }
                 }
             }
         }
@@ -1327,20 +1333,18 @@ Item {
                         wrapMode: Text.WordWrap
                     }
 
-                    ListView {
+                    PanelListView {
                         id: searchResultList
                         anchors.fill: parent
                         anchors.leftMargin: 6
                         anchors.rightMargin: 6
                         topMargin: 4
                         bottomMargin: 12
-                        flickableDirection: Flickable.VerticalFlick
                         pressDelay: 0
                         clip: true
                         visible: !root.searchLoading && root.searchItems.length > 0
                         model: root.searchItems
                         spacing: 2
-                        boundsBehavior: Flickable.StopAtBounds
 
                         delegate: Item {
                             id: resultRow

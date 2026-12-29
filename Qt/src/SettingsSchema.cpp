@@ -1,9 +1,6 @@
 #include "SettingsSchema.h"
 #include "PlaybackCapabilities.h"
 #include "ArchiveKeyboard.h"
-#ifdef Q_OS_ANDROID
-#include "AndroidLyricon.h"
-#endif
 #include "GraphicsBackend.h"
 #include "Host.h"
 #include "MobileTarget.h"
@@ -174,7 +171,7 @@ bool desktopLyricsVisible(const SettingsContext &) {
 }
 
 bool closeVisible(const SettingsContext &) {
-#if defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_LINUX)
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN) || (defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY))
     return true;
 #else
     return false;
@@ -182,7 +179,7 @@ bool closeVisible(const SettingsContext &) {
 }
 
 bool debugModeVisible(const SettingsContext &) {
-#if defined(Q_OS_MACOS)
+#if defined(RHINE_CRASHPAD)
     return true;
 #else
     return false;
@@ -374,6 +371,11 @@ QVector<SettingChoice> graphicsChoices(const SettingsContext &) {
 #if defined(Q_OS_DARWIN)
     // macOS 只有 Metal 后端；不再暴露 Vulkan/OpenGL 等无效选项。
     return {{"metal", "Metal"}};
+#elif defined(Q_OS_HARMONY)
+    // HarmonyOS 默认使用 OpenGL ES；Vulkan 只保留为显式诊断覆盖项。
+    return {{"", QStringLiteral("默认（OpenGL ES）")},
+            {"opengl", "OpenGL ES"},
+            {"vulkan", "Vulkan"}};
 #else
     // Linux 为 Vulkan → OpenGL。
     QVector<SettingChoice> values{{"", QStringLiteral("默认 / 自动探测")}, {"vulkan", "Vulkan"}};
@@ -466,6 +468,19 @@ QString graphicsBackendLabel(const SettingsContext &context) {
 #if defined(Q_OS_DARWIN)
     Q_UNUSED(context);
     return QStringLiteral("Metal");
+#elif defined(Q_OS_HARMONY)
+    const auto saved = context.host ? context.host->preference("graphics-backend") : QString();
+    static const QHash<QString, QString> names{{"vulkan", "Vulkan"}, {"opengl", "OpenGL ES"}};
+    const auto pending =
+        saved.isEmpty() ? QStringLiteral("默认（OpenGL ES）") : names.value(saved, saved);
+    const auto applied = RhineGraphics::activeBackend();
+    if (applied.isEmpty()) return pending;
+    const auto appliedName = names.value(applied, applied);
+    if (saved.isEmpty()) return appliedName + QStringLiteral("（默认）");
+    if (applied != saved) {
+        return appliedName + QStringLiteral("（下次启动：") + pending + QStringLiteral("）");
+    }
+    return appliedName;
 #else
     const auto saved = context.host ? context.host->preference("graphics-backend") : QString();
     static const QHash<QString, QString> names{{"vulkan", "Vulkan"}, {"opengl", "OpenGL"}};
@@ -561,7 +576,8 @@ QString nearestStep(const QVector<int> &steps, int value) {
     }
     auto nearest = steps.first();
     for (const auto step : steps) {
-        if (std::abs(step - value) < std::abs(nearest - value)) {
+        // 提升为 qint64 再做差值，避免极端整数（如 INT_MIN）相减时发生有符号整数溢出。
+        if (std::abs(qint64(step) - qint64(value)) < std::abs(qint64(nearest) - qint64(value))) {
             nearest = step;
         }
     }
@@ -606,7 +622,7 @@ const QVector<SettingDescriptor> &descriptors() {
              .defaultValue = On,
              .choices = {{On, "显示"}, {Off, "隐藏"}},
              .visible = desktopHudVisible});
-#if defined(Q_OS_ANDROID) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))
+#if defined(Q_OS_ANDROID) || defined(Q_OS_HARMONY) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(Q_OS_HARMONY))
         add({.id = "app-mode",
              .section = SectionId::Preferences,
              .kind = SettingKind::Action,
@@ -631,7 +647,7 @@ const QVector<SettingDescriptor> &descriptors() {
              .order = 130,
              .titleEn = "CLOSE WINDOW",
              .titleZh = "点击关闭窗口",
-#if defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_LINUX)
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN) || (defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY))
              .defaultValue = "tray",
 #else
              .defaultValue = "quit",
@@ -720,6 +736,20 @@ const QVector<SettingDescriptor> &descriptors() {
              .choices = {{"track", QStringLiteral("歌名 - 歌手 - 软件名")},
                          {"app", QStringLiteral("软件名称")}}});
 #endif
+        add({.id = "song-id",
+             .section = SectionId::Preferences,
+             .kind = SettingKind::Choice,
+             .binding = {.kind = BindingKind::Preference,
+                         .preferenceKey = "song-id",
+                         .actionPrefix = "setting:song-id:"},
+             .storage = StorageType::OnOff,
+             .order = 121,
+             .titleEn = "SONG ID",
+             .titleZh = "歌曲 ID",
+             .description = "控制专辑、歌曲及播放页中内部歌曲标识的显示。默认隐藏，可即时切换，无需重启。",
+             .showDescription = true,
+             .defaultValue = Off,
+             .choices = {{On, QStringLiteral("显示")}, {Off, QStringLiteral("隐藏")}}});
         if constexpr (PlatformFeatures::InterfaceSounds) {
             add({.id = "ui-sounds",
                  .section = SectionId::Preferences,
@@ -813,7 +843,7 @@ const QVector<SettingDescriptor> &descriptors() {
              .order = 100,
              .titleEn = "AUDIO QUALITY",
              .titleZh = "音质",
-             .description = "设置 → App → 音乐 → 音频质量",
+             .description = PlatformFeatures::MusicQualityPath,
              .showDescription = true,
              .actionLabel = "查看音质",
              .visible = qualityVisible});
@@ -1045,6 +1075,20 @@ const QVector<SettingDescriptor> &descriptors() {
              .defaultValue = Off,
              .defaultTarget = detailAutoplayDefault,
              .choices = onOffChoices()});
+        add({.id = "resume-playback",
+             .section = SectionId::Playback,
+             .kind = SettingKind::Choice,
+             .binding = {.kind = BindingKind::Preference,
+                         .preferenceKey = "resume-playback",
+                         .actionPrefix = "setting:resume-playback:"},
+             .storage = StorageType::OnOff,
+             .order = 135,
+             .titleEn = "RESUME PLAYBACK",
+             .titleZh = "记住播放进度与状态",
+             .description = "退出应用时记录当前播放位置与播放状态，下次启动自动恢复。",
+             .showDescription = true,
+             .defaultValue = Off,
+             .choices = onOffChoices()});
         add({.id = "skip-detail-on-switch",
              .section = SectionId::Playback,
              .kind = SettingKind::Choice,
@@ -1059,6 +1103,41 @@ const QVector<SettingDescriptor> &descriptors() {
              .description = "播放器切歌时保持在当前列表。",
              .defaultValue = Off,
              .choices = onOffChoices()});
+#ifdef RHINE_MUSICKIT
+        add({.id = "apple-add-playlist-songs",
+             .section = SectionId::Playback,
+             .kind = SettingKind::Choice,
+             .binding = {.kind = BindingKind::Preference,
+                         .preferenceKey = "apple-add-playlist-songs",
+                         .action = "apple-add-playlist-songs",
+                         .actionPrefix = "setting:apple-add-playlist-songs:"},
+             .storage = StorageType::OnOff,
+             .order = 145,
+             .titleEn = "ADD PLAYLIST SONGS",
+             .titleZh = "添加播放列表歌曲到资料库",
+             .description = "添加到你创建的播放列表的歌曲也将添加到资料库。关闭时不再主动写入资料库"
+                            "（REST 追加时仍可能受 Apple Music 服务端策略影响）。",
+             .showDescription = true,
+             .defaultValue = Off,
+             .choices = onOffChoices(),
+             .visible = qualityVisible});
+        add({.id = "apple-add-favorite-songs",
+             .section = SectionId::Playback,
+             .kind = SettingKind::Choice,
+             .binding = {.kind = BindingKind::Preference,
+                         .preferenceKey = "apple-add-favorite-songs",
+                         .action = "apple-add-favorite-songs",
+                         .actionPrefix = "setting:apple-add-favorite-songs:"},
+             .storage = StorageType::OnOff,
+             .order = 150,
+             .titleEn = "ADD FAVORITE SONGS",
+             .titleZh = "添加喜爱歌曲到资料库",
+             .description = "你喜爱的歌曲也将自动添加到资料库。关闭时仅设为喜爱，不额外写入资料库。",
+             .showDescription = true,
+             .defaultValue = Off,
+             .choices = onOffChoices(),
+             .visible = qualityVisible});
+#endif
         add({.id = "playback-preset",
              .section = SectionId::Playback,
              .kind = SettingKind::Choice,
@@ -1220,25 +1299,6 @@ const QVector<SettingDescriptor> &descriptors() {
              .defaultValue = On,
              .choices = onOffChoices(),
              .visible = desktopHudVisible});
-#ifdef Q_OS_ANDROID
-        add({.id = AndroidLyricon::PreferenceKey,
-             .section = SectionId::Playback,
-             .kind = SettingKind::Choice,
-             .binding = {.kind = BindingKind::Preference,
-                         .preferenceKey = AndroidLyricon::PreferenceKey,
-                         .actionPrefix = "setting:lyricon-enabled:"},
-             .storage = StorageType::OnOff,
-             .order = 94,
-             .titleEn = "LYRICON",
-             .titleZh = "Lyricon 外部歌词",
-             .description = "供 HyperLyric 显示；开启后向系统歌词模块发送在播歌曲及歌词。",
-             .showDescription = true,
-             .defaultValue = Off,
-             .choices = onOffChoices(),
-             .visible = [](const SettingsContext &context) {
-                 return (!context.host || !context.host->renderOnly) && AndroidLyricon::isSupported();
-             }});
-#endif
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
         add({.id = "cantonese-spelling",
              .section = SectionId::Playback,
@@ -1270,7 +1330,7 @@ const QVector<SettingDescriptor> &descriptors() {
              .order = 110,
              .titleEn = "GLOBAL SHORTCUTS",
              .titleZh = "全局快捷键",
-             .description = "自定义后台播放、音量、桌面歌词与主窗口快捷键",
+             .description = "自定义后台播放、音量、选择专辑、桌面歌词与主窗口快捷键",
              .showDescription = true,
              .actionLabel = "设置快捷键",
              .visible = [](const SettingsContext &) { return PlatformFeatures::GlobalShortcuts; }});
@@ -1505,7 +1565,8 @@ const QVector<SettingDescriptor> &descriptors() {
                         {"project-rhine", "music:project-rhine", "界面原项目 / RhineLabUI"},
                         {"project-lyricsx", "music:project-lyricsx", "歌词参考 / LyricsX"},
                         {"project-lyricskit", "music:project-lyricskit", "格式移植 / LyricsKit"},
-                        {"project-lyrimuse", "music:project-lyrimuse", "同步与匹配参考 / Lyrimuse"}};
+                        {"project-lyrimuse", "music:project-lyrimuse", "同步与匹配参考 / Lyrimuse"},
+                        {"project-playlistout", "music:project-playlistout", "歌单解析服务 / Playlist Out"}};
         for (int index = 0; index < int(std::size(projects)); ++index) {
             const auto &project = projects[index];
             add({.id = project.id,
@@ -1533,11 +1594,11 @@ const QVector<SettingsSection> &sections() {
         {SectionId::Experimental, 6, 60, "EXPERIMENTAL FEATURES", "实验性功能", "experimental", 120,
          discRotationVisible},
         {SectionId::Storage, 7, 70, "STORAGE", "存储与缓存", "storage", 312, alwaysVisible},
-#if RHINE_SENTRY && (defined(Q_OS_MACOS) || defined(Q_OS_WIN))
+#if RHINE_SENTRY && defined(RHINE_CRASHPAD)
         {SectionId::Performance, 8, 80, "PERFORMANCE", "性能与诊断", "performance", 436, alwaysVisible},
 #elif RHINE_SENTRY
         {SectionId::Performance, 8, 80, "PERFORMANCE", "性能与诊断", "performance", 328, alwaysVisible},
-#elif defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+#elif defined(RHINE_CRASHPAD)
         {SectionId::Performance, 8, 80, "PERFORMANCE", "性能与诊断", "performance", 220, alwaysVisible},
 #else
         {SectionId::Performance, 8, 80, "PERFORMANCE", "性能与诊断", "performance", 120, alwaysVisible},

@@ -5,23 +5,64 @@ import MusicKit
 /// 基于原生 MusicKit 与 Apple Music Web API 的导入后端实现。
 /// 负责目录搜索、喜爱歌曲查重、分批写入与限流/单曲回退。
 struct AppleMusicImportBackend: PlaylistImportBackend {
+    static let isrcLookupChunkSize = 25
     static let favoriteCheckChunkSize = 50
     static let favoriteWriteChunkSize = 10
     static let playlistWriteChunkSize = 15
 
+    let addFavoriteSongsToLibrary: Bool
+    let addPlaylistSongsToLibrary: Bool
+
+    init(
+        addFavoriteSongsToLibrary: Bool = false,
+        addPlaylistSongsToLibrary: Bool = false
+    ) {
+        self.addFavoriteSongsToLibrary = addFavoriteSongsToLibrary
+        self.addPlaylistSongsToLibrary = addPlaylistSongsToLibrary
+    }
+
     func lookupByISRC(_ isrc: String) async throws -> [CatalogCandidate] {
-        try Task.checkCancellation()
         let cleaned = isrc.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         guard !cleaned.isEmpty else {
             return []
         }
+        return try await lookupByISRCs([cleaned])[cleaned] ?? []
+    }
+
+    func lookupByISRCs(_ isrcs: [String]) async throws -> [String: [CatalogCandidate]] {
+        var normalized = [String]()
+        var seen = Set<String>()
+        for raw in isrcs {
+            let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if !cleaned.isEmpty, seen.insert(cleaned).inserted {
+                normalized.append(cleaned)
+            }
+        }
+        guard !normalized.isEmpty else {
+            return [:]
+        }
         let country = try await Catalog.countryCode()
-        let response = try await Catalog.fetch(
-            "/v1/catalog/\(country)/songs",
-            ["filter[isrc]": cleaned],
-            cacheSongs: false
-        )
-        return response.rows.compactMap(candidateFromRow)
+        var grouped = [String: [CatalogCandidate]]()
+        for start in stride(from: 0, to: normalized.count, by: Self.isrcLookupChunkSize) {
+            try Task.checkCancellation()
+            let end = min(start + Self.isrcLookupChunkSize, normalized.count)
+            let chunk = Array(normalized[start..<end])
+            let response = try await withBackoff {
+                try await Catalog.fetch(
+                    "/v1/catalog/\(country)/songs",
+                    ["filter[isrc]": chunk.joined(separator: ",")],
+                    cacheSongs: false
+                )
+            }
+            for candidate in response.rows.compactMap(candidateFromRow) {
+                let key = candidate.isrc.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                guard !key.isEmpty else {
+                    continue
+                }
+                grouped[key, default: []].append(candidate)
+            }
+        }
+        return grouped
     }
 
     func searchCatalog(query: String, limit: Int) async throws -> [CatalogCandidate] {
@@ -68,11 +109,13 @@ struct AppleMusicImportBackend: PlaylistImportBackend {
 
         // 回退到 Apple Music Catalog REST 搜索接口，提高中文与跨区检索稳定性。
         let country = try await Catalog.countryCode()
-        let response = try await Catalog.fetch(
-            "/v1/catalog/\(country)/search",
-            ["term": query, "types": "songs", "limit": String(clampedLimit)],
-            cacheSongs: false
-        )
+        let response = try await withBackoff {
+            try await Catalog.fetch(
+                "/v1/catalog/\(country)/search",
+                ["term": query, "types": "songs", "limit": String(clampedLimit)],
+                cacheSongs: false
+            )
+        }
         let songRows = response.object("results").object("songs").rows
         return songRows.compactMap(candidateFromRow)
     }
@@ -103,7 +146,9 @@ struct AppleMusicImportBackend: PlaylistImportBackend {
             try Task.checkCancellation()
             let end = min(start + Self.favoriteCheckChunkSize, candidateCatalogIDs.count)
             let chunk = Array(candidateCatalogIDs[start..<end])
-            let states = try await Catalog.favorites("song", chunk, catalogPrefix)
+            let states = try await withBackoff {
+                try await Catalog.favorites("song", chunk, catalogPrefix)
+            }
             for (catalogID, state) in states {
                 if state as? String == "subscribed" {
                     index.catalogIDs.insert(catalogID)
@@ -170,13 +215,15 @@ struct AppleMusicImportBackend: PlaylistImportBackend {
             do {
                 let safeID = try Resources.identifier(candidate.catalogId)
                 try await postWithBackoff("/v1/me/favorites", params: ["ids[songs]": safeID])
-                // 部分用户在系统设置中关闭了“喜爱自动加入资料库”，这里尽力补齐资料库关联。
-                do {
-                    try await postWithBackoff("/v1/me/library", params: ["ids[songs]": safeID])
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    // 喜爱状态已受理，加入资料库失败不回滚已写入的喜爱计数。
+                // 仅在用户开启应用内“添加喜爱歌曲到资料库”时主动补写 /v1/me/library。
+                if addFavoriteSongsToLibrary {
+                    do {
+                        try await postWithBackoff("/v1/me/library", params: ["ids[songs]": safeID])
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        // 喜爱状态已受理，加入资料库失败不回滚已写入的喜爱计数。
+                    }
                 }
                 succeeded += 1
             } catch is CancellationError {
@@ -201,15 +248,23 @@ struct AppleMusicImportBackend: PlaylistImportBackend {
         onProgress: @Sendable (Int, String) -> Void = { _, _ in }
     ) async throws -> PlaylistWriteResult {
         try await ensureCloudLibraryAvailable()
+#if os(macOS)
+        let item = try await LibraryWrites.createPlaylist(name: name, description: description)
+        let id = item.text("id")
+        let result = try await appendToPlaylist(playlistID: id, candidates: candidates, onProgress: onProgress)
+        return PlaylistWriteResult(playlistID: id, playlistName: name,
+            succeededCount: result.succeededCount, failed: result.failed)
+#else
         let library = MusicLibrary.shared
-        let playlist = try await library.createPlaylist(name: name, description: description)
+        var playlist = try await library.createPlaylist(name: name, description: description)
         let rawPlaylistID = playlist.id.rawValue
-        Resources.recordCreation(rawPlaylistID)
+        LibraryWrites.recordCreation(playlist)
 
         var succeeded = 0
         var processed = 0
         var failed = [FailedWriteEntry]()
         var writtenIDs = Set<String>()
+        var libraryCandidateIDs = [String]()
 
         for start in stride(from: 0, to: candidates.count, by: Self.playlistWriteChunkSize) {
             try Task.checkCancellation()
@@ -222,6 +277,7 @@ struct AppleMusicImportBackend: PlaylistImportBackend {
             let payloadRows: [Object] = chunk.map { candidate in
                 ["id": candidate.catalogId, "type": "songs"]
             }
+            // 优先使用 REST 分批追加，保持跨平台一致性与大歌单写入吞吐。
             do {
                 try await postWithBackoff(
                     "/v1/me/library/playlists/\(try Resources.identifier(rawPlaylistID))/tracks",
@@ -229,6 +285,7 @@ struct AppleMusicImportBackend: PlaylistImportBackend {
                 )
                 for candidate in chunk {
                     writtenIDs.insert(candidate.catalogId)
+                    libraryCandidateIDs.append(candidate.catalogId)
                 }
                 succeeded += chunk.count
                 processed += chunk.count
@@ -236,7 +293,7 @@ struct AppleMusicImportBackend: PlaylistImportBackend {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                // 分批追加失败时稍作退避，逐首调用 MusicKit 原生 add 作为兜底。
+                // 分批追加失败时退避 600ms，逐首兜底调用原生 MusicLibrary.shared.add。
                 try await Task.sleep(nanoseconds: 600_000_000)
                 for candidate in chunk {
                     try Task.checkCancellation()
@@ -250,8 +307,9 @@ struct AppleMusicImportBackend: PlaylistImportBackend {
                         } else {
                             song = try await LibraryWrites.song(candidate.catalogId)
                         }
-                        try await library.add(song, to: playlist)
+                        playlist = try await library.add(song, to: playlist)
                         writtenIDs.insert(candidate.catalogId)
+                        libraryCandidateIDs.append(candidate.catalogId)
                         succeeded += 1
                     } catch is CancellationError {
                         throw CancellationError()
@@ -267,12 +325,17 @@ struct AppleMusicImportBackend: PlaylistImportBackend {
             }
         }
 
+        if addPlaylistSongsToLibrary {
+            try await addCatalogSongsToLibrary(libraryCandidateIDs)
+        }
+
         return PlaylistWriteResult(
             playlistID: "library-" + rawPlaylistID,
             playlistName: name,
             succeededCount: succeeded,
             failed: failed
         )
+#endif
     }
 
     func appendToPlaylist(
@@ -281,13 +344,18 @@ struct AppleMusicImportBackend: PlaylistImportBackend {
         onProgress: @Sendable (Int, String) -> Void = { _, _ in }
     ) async throws -> BatchWriteResult {
         try await ensureCloudLibraryAvailable()
-        let strippedID = playlistID.hasPrefix("library-") ? String(playlistID.dropFirst(8)) : playlistID
-        let rawPlaylistID = try Resources.identifier(strippedID)
+        let rawPlaylistID = try Resources.rawPlaylistID(playlistID)
 
         var succeeded = 0
         var processed = 0
         var failed = [FailedWriteEntry]()
         var writtenIDs = Set<String>()
+        var libraryCandidateIDs = [String]()
+#if os(iOS)
+        let library = MusicLibrary.shared
+        var cachedNativePlaylist: Playlist?
+        var triedNativeLookup = false
+#endif
 
         for start in stride(from: 0, to: candidates.count, by: Self.playlistWriteChunkSize) {
             try Task.checkCancellation()
@@ -300,6 +368,7 @@ struct AppleMusicImportBackend: PlaylistImportBackend {
             let payloadRows: [Object] = chunk.map { candidate in
                 ["id": candidate.catalogId, "type": "songs"]
             }
+            // 优先走 REST 分批追加。
             do {
                 try await postWithBackoff(
                     "/v1/me/library/playlists/\(rawPlaylistID)/tracks",
@@ -307,6 +376,7 @@ struct AppleMusicImportBackend: PlaylistImportBackend {
                 )
                 for candidate in chunk {
                     writtenIDs.insert(candidate.catalogId)
+                    libraryCandidateIDs.append(candidate.catalogId)
                 }
                 succeeded += chunk.count
                 processed += chunk.count
@@ -314,7 +384,7 @@ struct AppleMusicImportBackend: PlaylistImportBackend {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                // 分批失败时降级为逐首 POST，避免单首异常拖垮整批。
+                // 分批失败时先降级为逐首 REST，仍失败则尝试原生 MusicLibrary.shared.add 兜底。
                 for candidate in chunk {
                     try Task.checkCancellation()
                     guard !writtenIDs.contains(candidate.catalogId) else {
@@ -327,13 +397,41 @@ struct AppleMusicImportBackend: PlaylistImportBackend {
                             body: ["data": [["id": safeID, "type": "songs"]]]
                         )
                         writtenIDs.insert(candidate.catalogId)
+                        libraryCandidateIDs.append(candidate.catalogId)
                         succeeded += 1
                     } catch is CancellationError {
                         throw CancellationError()
-                    } catch {
+                    } catch let restError {
+#if os(iOS)
+                        if !triedNativeLookup {
+                            triedNativeLookup = true
+                            cachedNativePlaylist = try? await LibraryWrites.nativePlaylist(playlistID)
+                        }
+                        if let currentPlaylist = cachedNativePlaylist {
+                            do {
+                                let song: Song
+                                if let cached = candidate.rawSong as? Song {
+                                    song = cached
+                                } else {
+                                    song = try await LibraryWrites.song(candidate.catalogId)
+                                }
+                                cachedNativePlaylist = try await library.add(song, to: currentPlaylist)
+                                writtenIDs.insert(candidate.catalogId)
+                                libraryCandidateIDs.append(candidate.catalogId)
+                                succeeded += 1
+                                processed += 1
+                                onProgress(processed, candidate.title)
+                                continue
+                            } catch is CancellationError {
+                                throw CancellationError()
+                            } catch {
+                                // 原生兜底同样失败时记录原始错误，避免掩盖 REST 失败原因。
+                            }
+                        }
+#endif
                         failed.append(FailedWriteEntry(
                             candidate: candidate,
-                            message: error.localizedDescription
+                            message: restError.localizedDescription
                         ))
                     }
                     processed += 1
@@ -342,13 +440,53 @@ struct AppleMusicImportBackend: PlaylistImportBackend {
             }
         }
 
+        if addPlaylistSongsToLibrary {
+            try await addCatalogSongsToLibrary(libraryCandidateIDs)
+        }
+
         return BatchWriteResult(succeededCount: succeeded, failed: failed)
+    }
+
+    /// 仅在用户开启“添加播放列表歌曲到资料库”时，按批补写目录曲目到资料库。
+    private func addCatalogSongsToLibrary(_ catalogIDs: [String]) async throws {
+        var normalized = [String]()
+        var seen = Set<String>()
+        for rawID in catalogIDs {
+            guard !rawID.hasPrefix("library-"),
+                let safeID = try? Resources.identifier(rawID),
+                seen.insert(safeID).inserted else {
+                continue
+            }
+            normalized.append(safeID)
+        }
+        guard !normalized.isEmpty else {
+            return
+        }
+        for start in stride(from: 0, to: normalized.count, by: Self.playlistWriteChunkSize) {
+            try Task.checkCancellation()
+            let end = min(start + Self.playlistWriteChunkSize, normalized.count)
+            let chunk = Array(normalized[start..<end])
+            do {
+                try await postWithBackoff(
+                    "/v1/me/library",
+                    params: ["ids[songs]": chunk.joined(separator: ",")]
+                )
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // 歌单写入已成功，补写资料库失败不回滚已写入结果。
+            }
+        }
     }
 
     private func ensureCloudLibraryAvailable() async throws {
         let subscription = try await MusicSubscription.current
         guard subscription.hasCloudLibraryEnabled else {
+#if os(macOS)
+            throw MusicFailure.message("请先在“音乐 → 设置 → 通用”中开启“同步资料库”。")
+#else
             throw MusicFailure.message("请先在系统“设置 → App → 音乐”中开启“同步资料库”，再执行写入。")
+#endif
         }
     }
 
@@ -357,19 +495,24 @@ struct AppleMusicImportBackend: PlaylistImportBackend {
         params: [String: String] = [:],
         body: Object? = nil
     ) async throws {
+        _ = try await withBackoff {
+            try await Catalog.fetch(
+                path,
+                params,
+                post: true,
+                cacheSongs: false,
+                body: body
+            )
+        }
+    }
+
+    private func withBackoff<T>(_ operation: () async throws -> T) async throws -> T {
         let delays: [UInt64] = [800_000_000, 1_600_000_000]
         var attempt = 0
         while true {
             try Task.checkCancellation()
             do {
-                _ = try await Catalog.fetch(
-                    path,
-                    params,
-                    post: true,
-                    cacheSongs: false,
-                    body: body
-                )
-                return
+                return try await operation()
             } catch is CancellationError {
                 throw CancellationError()
             } catch {

@@ -6,6 +6,7 @@
 
 #include "AppIdentity.h"
 #include "MobileTarget.h"
+#include "PlatformFeatures.h"
 #include "AppStorage.h"
 #include "storage/RenderCacheStorage.h"
 #include <optional>
@@ -32,7 +33,7 @@
 #include "Hud.h"
 #include "LyricsBackdrop.h"
 #include "PluginInstaller.h"
-#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(Q_OS_HARMONY)
 #include "LinuxGraphics.h"
 #include "LinuxX11.h"
 #endif
@@ -58,6 +59,10 @@
 #include "AndroidAssets.h"
 #include "AndroidWindow.h"
 #endif
+#ifdef Q_OS_HARMONY
+#include "OhosAssets.h"
+#include "OhosWindow.h"
+#endif
 #include <QDir>
 #include <QFileInfo>
 #if defined(Q_OS_MACOS) || defined(Q_OS_IOS)
@@ -65,7 +70,8 @@
 #endif
 #include <QFontDatabase>
 #include <QGuiApplication>
-#if !defined(Q_OS_ANDROID) && \
+#include <QScreen>
+#if !defined(Q_OS_ANDROID) && !defined(Q_OS_HARMONY) && \
     (defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_LINUX))
 #include "DesktopTray.h"
 #include <QApplication>
@@ -117,11 +123,17 @@ void initializeWindowsGraphics();
  * Qt 的 QSG_RHI_BACKEND 没有后端回退列表，强制指定失败会直接终止，因此必须先探测。
  */
 static bool vulkanDeviceAvailable() {
+#ifdef Q_OS_HARMONY
+    // HarmonyOS 默认使用 OpenGL ES：Qt OHOS 的 Vulkan 路径在模拟器图形转发上
+    // 不稳定（vkCmdBlitImage 落入 libzvulkan 空指针）。是否允许显式 Vulkan
+    // 覆盖由下面的默认选择分支控制，不在这里一刀切。
+    return true;
+#else
 #if RHINE_HAVE_VULKAN_TYPES
     QVulkanInstance probe;
     probe.setApiVersion(QVersionNumber(1, 0));
     if (!probe.create()) {
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
         qWarning() << "Vulkan: 无法创建探测实例（loader 缺失或驱动不可用）";
 #endif
         return false;
@@ -130,14 +142,14 @@ static bool vulkanDeviceAvailable() {
     quint32 devices = 0;
     const auto result = probe.functions()->vkEnumeratePhysicalDevices(probe.vkInstance(), &devices, nullptr);
     if (result != VK_SUCCESS) {
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
         // 只报"Vulkan 不可用"会把排障推回用户：这里必须区分驱动/loader 报错与根本没有设备。
         qWarning() << "Vulkan: vkEnumeratePhysicalDevices 失败，VkResult" << int(result);
 #endif
         return false;
     }
     if (devices == 0) {
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
         qWarning() << "Vulkan: 物理设备数为 0（缺 /dev/dri、ICD 未安装或驱动被禁用）";
 #endif
         return false;
@@ -145,6 +157,7 @@ static bool vulkanDeviceAvailable() {
     return true;
 #else
     return false;
+#endif
 #endif
 }
 #endif
@@ -158,7 +171,7 @@ static bool vulkanDeviceAvailable() {
 static QSettings graphicsSettings() {
     return AppStorage::settings();
 }
-#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(Q_OS_HARMONY)
 /**
  * 当前显示服务器上 Vulkan 能不能呈现。设备枚举判不出这件事：Mesa 在创建交换链时才查 DRI3，
  * 缺了就 abort 而不是返回错误（详见 LinuxX11.h）。结果只探一次，日志同样只打一次。
@@ -185,7 +198,7 @@ static bool vulkanPresentationAvailable() {
 /** Vulkan 既要有设备、也要能呈现到当前显示服务器。
  *  Linux 桌面要额外过 DRI3 探测；Windows 只要设备存在即可。 */
 static bool vulkanUsable() {
-#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(Q_OS_HARMONY)
     return vulkanDeviceAvailable() && vulkanPresentationAvailable();
 #else
     return vulkanDeviceAvailable();
@@ -262,7 +275,12 @@ static void selectGraphicsBackend() {
         // 旧配置里可能还留着已移除的 d3d11；同样不能直接返回，否则会落回 D3D11。
         qWarning() << "Saved graphics backend" << saved << "is unavailable; using the default backend.";
     }
-    // Windows 与 Linux 共用 Vulkan 优先、OpenGL 回退；不能交给 Qt 的平台默认选择。
+    // HarmonyOS 默认选择 OpenGL ES；桌面 Windows/Linux 保持 Vulkan 优先、OpenGL 回退。
+#if defined(Q_OS_HARMONY)
+    QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
+    RhineGraphics::setActiveBackend(QStringLiteral("opengl"));
+    qInfo() << "No backend configured; HarmonyOS defaults to OpenGL ES.";
+#else
     if (vulkanUsable()) {
         QQuickWindow::setGraphicsApi(QSGRendererInterface::Vulkan);
         RhineGraphics::setActiveBackend(QStringLiteral("vulkan"));
@@ -280,6 +298,7 @@ static void selectGraphicsBackend() {
         qInfo() << "Vulkan unavailable; using OpenGL.";
 #endif
     }
+#endif
 #endif
 }
 /**
@@ -504,6 +523,10 @@ static void registerNativeTypes() {
  * 离线测试与正式播放沿用同一入口，资源只从独立应用读取。
  */
 int main(int argc, char **argv) {
+#ifdef Q_OS_HARMONY
+    std::fprintf(stderr, "[rhine] main() entered\n");
+    std::fflush(stderr);
+#endif
 #ifdef Q_OS_WIN
     const bool taskbarSelfTest = std::any_of(argv + 1, argv + argc, [](const char *arg) {
         return std::strcmp(arg, "--taskbar-self-test") == 0;
@@ -535,7 +558,7 @@ int main(int argc, char **argv) {
     }
 #endif
     // 桌面明确使用 FFmpeg；Android 使用 Qt kit 的平台后端。
-#ifndef Q_OS_ANDROID
+#if !defined(Q_OS_ANDROID) && !defined(Q_OS_HARMONY)
     if (qEnvironmentVariableIsEmpty("QT_MEDIA_BACKEND")) {
         qputenv("QT_MEDIA_BACKEND", "ffmpeg");
     }
@@ -576,7 +599,7 @@ int main(int argc, char **argv) {
     platformSetApplicationIdentity();
     initializeWindowsGraphics();
 #endif
-#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(Q_OS_HARMONY)
     // Linux 没有 QT_D3D_ADAPTER_INDEX 那样的单一入口，选择只能落成厂商环境变量，
     // 所以同样要早于任何 QQuickWindow——RHI 在创建窗口时就定下了用哪块卡。
     initializeLinuxGraphics();
@@ -585,12 +608,17 @@ int main(int argc, char **argv) {
     // ProMotion 的 plist 只放开上限；Qt 的 DisplayLink 还要显式请求 80–120Hz。
     configureIOSDisplayLinkFrameRate();
 #endif
-#if !defined(Q_OS_ANDROID) && \
+#if !defined(Q_OS_ANDROID) && !defined(Q_OS_HARMONY) && \
     (defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_LINUX))
     // 托盘实现依赖 QtWidgets（QSystemTrayIcon/QMenu），因此 Linux 也使用 QApplication。
     QApplication application(argc, argv);
 #else
     QGuiApplication application(argc, argv);
+#endif
+#ifdef Q_OS_HARMONY
+    std::fprintf(stderr, "[rhine] QGuiApplication created platform=%s\n",
+                 QGuiApplication::platformName().toUtf8().constData());
+    std::fflush(stderr);
 #endif
 #ifdef Q_OS_ANDROID
     configureAndroidAccessibility();
@@ -600,7 +628,9 @@ int main(int argc, char **argv) {
     application.installEventFilter(&pluginFileOpenRequests);
 #endif
     QCoreApplication::setApplicationVersion(AppIdentity::currentVersion());
+#if !(defined(Q_OS_MACOS) && defined(RHINE_APP_STORE))
     application.setWindowIcon(QIcon(":/icons/icon-256.png"));
+#endif
     QGuiApplication::setApplicationDisplayName(AppIdentity::DisplayName);
     const auto args = application.arguments();
 #if !RHINE_MOBILE
@@ -852,9 +882,13 @@ int main(int argc, char **argv) {
         return makeIcon(args.value(args.indexOf("--make-icon") + 1));
     }
     QString root = qEnvironmentVariable("RHINE_RESOURCES");
-#ifdef Q_OS_ANDROID
+#if defined(Q_OS_ANDROID)
     if (root.isEmpty()) {
         root = androidResourceRoot();
+    }
+#elif defined(Q_OS_HARMONY)
+    if (root.isEmpty()) {
+        root = ohosResourceRoot();
     }
 #endif
     if (root.isEmpty()) {
@@ -888,7 +922,10 @@ int main(int argc, char **argv) {
     }
 #endif
     if (test) {
-#if !RHINE_MOBILE
+#if !RHINE_IN_PROCESS_PLAYBACK
+        if (args.contains("--portrait-frost-blur")) {
+            return Engine::runPortraitFrostBlurChecks(root) ? 0 : 1;
+        }
         if (args.contains("--login-input")) {
             QTemporaryDir storage;
             if (!storage.isValid() || !AppStorage::initializePortable(storage.path()).isEmpty()) {
@@ -922,10 +959,10 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
-    // 桌面版：音频、账号与播放队列由独立后台服务持有，界面进程只负责渲染。
+    // 社区桌面版通过独立服务播放；商店版与移动端向 Engine 传入空连接，在进程内创建 Host。
     // 服务随界面启动并与其生命周期绑定：界面退出或崩溃都会停止播放并结束服务。
     std::unique_ptr<PlaybackConnection> playback;
-#if !RHINE_MOBILE
+#if !RHINE_IN_PROCESS_PLAYBACK
     if (!offline) {
         playback = std::make_unique<PlaybackConnection>();
         QString error;
@@ -937,7 +974,7 @@ int main(int argc, char **argv) {
         if (!startupPackages.isEmpty()) {
             attachArguments["pluginPackages"] = startupPackages;
         }
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
         // 带上本次已经解析出的后端：后台服务据此判断在跑的界面进程是否还符合当前配置。
         attachArguments["backend"] = RhineGraphics::activeBackend();
 #endif
@@ -947,7 +984,7 @@ int main(int argc, char **argv) {
             return 1;
         }
         if (attached["existing"].toBool()) {
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
             // 这两条分支都只让本进程退出；不打日志的话，"点了没有窗口"与启动失败无法区分。
             if (attached["restarted"].toBool()) {
                 qInfo().noquote() << "图形后端已变更，后台服务正在按新配置重建界面进程。";
@@ -971,7 +1008,7 @@ int main(int argc, char **argv) {
         // 服务在界面连接断开时自行停止，退出流程里不再发送可能阻塞的同步命令。
         QObject::connect(playback.get(), &PlaybackConnection::quitRequested, &application,
                          &QCoreApplication::quit, Qt::QueuedConnection);
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
         // 图形后端切换后由服务要求重建界面。挂在 application 上而不是某个窗口对象上：
         // 呈现层路径和直接 QML 路径都要能退出，只挂 PlaybackSessionWindow 会漏掉后者。
         QObject::connect(
@@ -997,7 +1034,7 @@ int main(int argc, char **argv) {
 #endif
     const auto acceptPluginFileOpens = [&](QWindow *window) {
         pluginFileOpenRequests.setReceiver(backend.get(), window);
-#if !RHINE_MOBILE
+#if !RHINE_IN_PROCESS_PLAYBACK
         if (playback) {
 #ifdef Q_OS_WIN
             QTimer::singleShot(0, playback.get(), &PlaybackConnection::markInterfaceReady);
@@ -1051,6 +1088,18 @@ int main(int argc, char **argv) {
             }
         });
     // 声明顺序决定析构顺序：QML 引擎必须晚于业务引擎，才能先销毁 QML 对象。
+    QSize initialWindowSize(1280, 720);
+#ifdef Q_OS_HARMONY
+    // HarmonyOS 的 XComponent 会在窗口创建后把真实逻辑尺寸送回来。QML 若先按
+    // 1280x720 建主窗口，会把 16:9 画布乘 DPR 后再重建，竖屏手机首帧出现明显
+    // 白屏/尺寸跳变。启动前直接采用当前屏幕逻辑尺寸，让首帧就落在真实窗口上。
+    if (const QScreen *primaryScreen = QGuiApplication::primaryScreen()) {
+        const QSize available = primaryScreen->availableGeometry().size();
+        if (available.width() > 0 && available.height() > 0) {
+            initialWindowSize = available;
+        }
+    }
+#endif
     QQmlApplicationEngine engine;
     registerNativeTypes();
     // 无边框
@@ -1060,6 +1109,12 @@ int main(int argc, char **argv) {
 #ifdef Q_OS_WIN
     // 创建窗口时先保持隐藏，配置管线缓存后再显示，避免首次渲染写到系统缓存。
     engine.setInitialProperties({{"visible", false}, {"windowsFrameless", true}});
+#endif
+#ifdef Q_OS_HARMONY
+    engine.setInitialProperties({
+        {"width", initialWindowSize.width()},
+        {"height", initialWindowSize.height()},
+    });
 #endif
 #ifdef RHINE_APP_STORE
     const auto fontId = QFontDatabase::addApplicationFont(root + "/fonts/HarmonyOS_Sans_SC_Regular.ttf");
@@ -1108,7 +1163,7 @@ int main(int argc, char **argv) {
     std::unique_ptr<QObject> mvWindow;
     std::unique_ptr<QObject> mvWallpaper;
     const auto initializeMvWindows = [&] {
-        if (offline) {
+        if (!PlatformFeatures::MusicVideo || offline) {
             return;
         }
         QQmlComponent component(&engine, QUrl(QStringLiteral("qrc:/qt/qml/RhineMusic/MvWindow.qml")));
@@ -1166,7 +1221,7 @@ int main(int argc, char **argv) {
             std::make_unique<DesktopLyricsController>(backend.get(), desktopLyricsSettings.get());
     }
 #endif
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
     // 插帧关闭时不接管呈现层（RHINE_FG_LAYER=on 可强制接管做对照）。
     // 依据：呈现层在 fg=off 时只是每帧重渲重上屏，把两层离屏录制、合成与 present
     // 全压在 GUI 线程上，反而挤掉引擎节拍（实测内容帧低约 35%）。
@@ -1181,7 +1236,7 @@ int main(int argc, char **argv) {
         false;
 #else
         !test && !args.contains("--capture") && !fgLayerDisabled && hasNativeWindowSystem &&
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
         interpolationWanted &&
 #endif
         PresentationShell::supportsBackend(RhineGraphics::activeBackend());
@@ -1192,7 +1247,7 @@ int main(int argc, char **argv) {
     const bool rememberWindowSize = !test && !playbackGuiTest && !args.contains("--capture") &&
                                     hasNativeWindowSystem;
 #endif
-    QSize startupWindowSize(1280, 720);
+    QSize startupWindowSize = initialWindowSize;
     std::optional<QPoint> startupPosition;
 #ifdef Q_OS_WIN
     bool startupMaximized = false;
@@ -1286,7 +1341,7 @@ int main(int argc, char **argv) {
                 WindowsWindowSize::track(shell->window(), startupMaximized);
             }
 #endif
-#if !defined(Q_OS_ANDROID) && \
+#if !defined(Q_OS_ANDROID) && !defined(Q_OS_HARMONY) && \
     (defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_LINUX))
             std::unique_ptr<DesktopTray> tray;
             tray = std::make_unique<DesktopTray>(shell->window(), backend.get(), &application);
@@ -1358,7 +1413,7 @@ int main(int argc, char **argv) {
     applyWindowsRoundedCorners(window);
 #endif
     backend->setWindow(window);
-#if !defined(Q_OS_ANDROID) && \
+#if !defined(Q_OS_ANDROID) && !defined(Q_OS_HARMONY) && \
     (defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_LINUX))
     std::unique_ptr<DesktopTray> tray;
     tray = std::make_unique<DesktopTray>(window, backend.get(), &application);
@@ -1372,6 +1427,8 @@ int main(int argc, char **argv) {
     configureIOSWindow(window, backend.get());
 #elif defined(Q_OS_ANDROID)
     configureAndroidWindow(window, backend.get());
+#elif defined(Q_OS_HARMONY)
+    configureOhosWindow(window, backend.get());
 #endif
     window->installEventFilter(backend.get());
     profiler->attach(window);
@@ -1431,7 +1488,7 @@ int main(int argc, char **argv) {
         }
         auto poll = new QTimer(backend.get());
         poll->setInterval(200);
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
         auto reviewed = std::make_shared<bool>(false);
 #else
         bool *reviewed = new bool(false);
@@ -1452,7 +1509,7 @@ int main(int argc, char **argv) {
                 return;
             }
             poll->stop();
-#ifndef Q_OS_LINUX
+#if !defined(Q_OS_LINUX) || defined(Q_OS_HARMONY)
             delete reviewed;
 #endif
             backend->snapshot(path);

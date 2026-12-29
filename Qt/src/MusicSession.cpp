@@ -6,6 +6,7 @@
 #include "PlatformFeatures.h"
 #include <QDateTime>
 #include <QDir>
+#include <QHash>
 #include <QJsonDocument>
 #include <QSaveFile>
 #include <QtConcurrentRun>
@@ -17,6 +18,7 @@
 namespace {
 std::atomic<quint64> sessionSaveGeneration{0};
 std::mutex sessionSaveMutex;
+QHash<QString, QByteArray> lastSavedSessions;
 
 bool writeSessionBytes(const QString &directory, const QByteArray &bytes) {
     QSaveFile file(directory + "/session.json");
@@ -25,6 +27,18 @@ bool writeSessionBytes(const QString &directory, const QByteArray &bytes) {
         qWarning("无法保存上次会话");
         return false;
     }
+    return true;
+}
+
+bool writeSessionIfChanged(const QString &directory, const QByteArray &bytes) {
+    const auto path = directory + "/session.json";
+    if (lastSavedSessions.value(directory) == bytes && QFile::exists(path)) {
+        return true;
+    }
+    if (!writeSessionBytes(directory, bytes)) {
+        return false;
+    }
+    lastSavedSessions.insert(directory, bytes);
     return true;
 }
 
@@ -145,6 +159,9 @@ QJsonObject MusicLibrary::sessionState() const {
             {"albumCursor", albumCursor},
             {"likedCursor", likedCursor},
             {"appleSongsFiltered", isAppleMusic()},
+#ifdef RHINE_MUSICKIT
+            {"applePlaylistsFetchedMs", m_applePlaylists.fetchedMs},
+#endif
             {"likedIDs", likedIDs ? QJsonValue(*likedIDs) : QJsonValue()},
             {"groupName", groupName},
             {"groupIndices", indices},
@@ -171,11 +188,17 @@ bool MusicLibrary::restoreSessionState(const QJsonObject &saved) {
         return false;
     }
     const auto sources = saved["sources"].toArray();
-    const int lane = saved["selectedLane"].toInt(-1);
-    const int physical = saved["selectedPhysical"].toInt(-1);
-    if (sources.size() != 5 || lane < 0 || lane >= 5 || physical < -1 || physical >= 40 ||
-        (physical >= 0 && !physicalSlots[lane].contains(physical))) {
+    if (sources.size() != 5) {
         return false;
+    }
+    // 浏览位置可能来自旧布局，不能因此丢弃同一账号的资料库、队列与当前歌曲。
+    int lane = saved["selectedLane"].toInt(-1);
+    int physical = saved["selectedPhysical"].toInt(-1);
+    if (lane < 0 || lane >= 5) {
+        lane = 0;
+        physical = -1;
+    } else if (!physicalSlots[lane].contains(physical)) {
+        physical = -1;
     }
     const auto folders = saved["directories"].toArray();
     if (folders.size() > 64) {
@@ -198,6 +221,9 @@ bool MusicLibrary::restoreSessionState(const QJsonObject &saved) {
         offsets[i] = std::clamp(source["offset"].toInt(), 0, std::max(0, int(lists[i].size()) - 1));
         rowMemory[i] = std::clamp(source["row"].toInt(), 0, 7);
         hasMore[i] = source["more"].toBool();
+    }
+    if (isAppleMusic()) {
+        m_applePlaylists = {saved["applePlaylistsFetchedMs"].toInteger()};
     }
     // Old session rows predate the MusicKit import filter. Re-fetch ambiguous
     // rows because the serialized track does not retain Apple's playParams.
@@ -351,10 +377,10 @@ bool MusicLibrary::restoreSessionState(const QJsonObject &saved) {
     return true;
 }
 
-QJsonObject NativeApplication::sessionState() const {
+QJsonObject NativeApplication::sessionState(bool includePlaybackState) const {
     return {{"version", 1},
             {"library", music.sessionState()},
-            {"player", music.player.sessionState()},
+            {"player", music.player.sessionState(includePlaybackState)},
             {"view", QJsonObject{{"mode", m_scene->mode()},
                                  {"selected", m_scene->selection()},
                                  {"tab", hud.tab},
@@ -407,11 +433,34 @@ bool NativeApplication::restoreSessionState(const QJsonObject &saved) {
 }
 
 void NativeApplication::saveSession() {
+    writeSession(false, false);
+}
+
+void NativeApplication::saveSessionOnExit() {
+    writeSession(true, true);
+}
+
+void NativeApplication::saveSessionSync() {
+    writeSession(true, true);
+}
+
+void NativeApplication::writeSession(bool includePlaybackState, bool synchronous) {
     if (m_host->offline) {
         return;
     }
-    const auto snapshot = sessionState();
     const auto directory = AppStorage::dataDirectory();
+    const auto snapshot = sessionState(includePlaybackState);
+    if (synchronous) {
+        sessionSaveGeneration.fetch_add(1, std::memory_order_relaxed);
+        const auto bytes = QJsonDocument(snapshot).toJson(QJsonDocument::Compact);
+        if (bytes.size() > 64 * 1024 * 1024) {
+            qWarning("会话过大，已保留原有存档");
+            return;
+        }
+        std::lock_guard lock(sessionSaveMutex);
+        writeSessionIfChanged(directory, bytes);
+        return;
+    }
     const auto generation = sessionSaveGeneration.fetch_add(1, std::memory_order_relaxed) + 1;
     (void)QtConcurrent::run([snapshot, directory, generation] {
         const auto bytes = QJsonDocument(snapshot).toJson(QJsonDocument::Compact);
@@ -423,22 +472,6 @@ void NativeApplication::saveSession() {
         if (sessionSaveGeneration.load(std::memory_order_relaxed) != generation) {
             return;
         }
-        writeSessionBytes(directory, bytes);
+        writeSessionIfChanged(directory, bytes);
     });
-}
-
-void NativeApplication::saveSessionSync() {
-    if (m_host->offline) {
-        return;
-    }
-    const auto snapshot = sessionState();
-    sessionSaveGeneration.fetch_add(1, std::memory_order_relaxed);
-    const auto bytes = QJsonDocument(snapshot).toJson(QJsonDocument::Compact);
-    const auto directory = AppStorage::dataDirectory();
-    if (bytes.size() > 64 * 1024 * 1024) {
-        qWarning("会话过大，已保留原有存档");
-        return;
-    }
-    std::lock_guard lock(sessionSaveMutex);
-    writeSessionBytes(directory, bytes);
 }

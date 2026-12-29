@@ -3,6 +3,7 @@ node_modules/
 .venv/
 /output/
 /build/
+/worktrees/
 /build-*/
 /vendor/node-*/
 account.dpapi
@@ -61,8 +62,9 @@ Thumbs.db
 /.claude/
 /.workbuddy/
 
-# FSR 着色器预编译产物：只保留 .h 头文件（供无 dxc/glslang 的环境直接构建），
-# 依赖文件 .d 与临时编译脚本 .cmake 每次构建都会重写，不入库。
+# FidelityFX 着色器置换头由构建脚本按钉住的 SDK 源生成到构建树；
+# 源码树中的旧生成目录与编译中间文件不入库。
+/generated/ffx_shaders/
 /generated/**/*.d
 /generated/**/*.cmake
 # 本地临时补丁快照
@@ -85,9 +87,42 @@ sentry-wizard
 .sentry-dsn
 sentry.properties
 
+# HarmonyOS host caches and generated deployment output.
+/ohos/.hvigor/
+/ohos/.hvigor-cache/
+/ohos/local.properties
+/ohos/package.json
+/ohos/oh_modules/
+/ohos/node_modules/
+/ohos/har/
+/ohos/package-lock.json
+/ohos/oh-package-lock.json5
+/ohos/entry/oh_modules/
+/ohos/entry/node_modules/
+/ohos/entry/.preview/
+/ohos/entry/build/
+/ohos/entry/.cxx/
+/ohos/entry/libs/
+/ohos/entry/oh-package-lock.json5
+/ohos/entry/package-lock.json
+/ohos/entry/src/main/ets/plugins/GeneratedPluginRegistrant.ets
+/ohos/entry/src/main/resources/rawfile/flutter_assets/
+/ohos/entry/src/main/resources/rawfile/qml/
+/ohos/entry/src/main/resources/rawfile/MusicBridge/
+/ohos/entry/src/main/resources/resfile/
+
 # Widget Preview related
 .widget_preview/
 
 # 本地设备截图与临时控制面（不入库）
 /.agents/
 .appstore.local
+
+# Apple signing credentials
+*.[pP]8
+*.[pP]12
+
+# Nix 本地构建结果符号链接与 Gradle 本地缓存
+/result
+/result-*
+.gradle/

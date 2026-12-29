@@ -1,7 +1,7 @@
 // [file] lite_audio_controls.dart - 区块索引: [lite-audio-guide] [lite-audio-toggle-row] [lite-audio-section-heading] [lite-audio-status-line] [lite-audio-eq-graph]
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../app/lite_theme.dart';
 import '../../widgets/lite_controls.dart';
@@ -276,6 +276,7 @@ class LiteAudioSliderRow extends StatelessWidget {
     required this.onChanged,
     this.description = '',
     this.onChangeEnd,
+    this.sliderKey,
     super.key,
   });
 
@@ -288,6 +289,7 @@ class LiteAudioSliderRow extends StatelessWidget {
   final int divisions;
   final ValueChanged<double>? onChanged;
   final ValueChanged<double>? onChangeEnd;
+  final Key? sliderKey;
 
   @override
   Widget build(BuildContext context) {
@@ -346,6 +348,7 @@ class LiteAudioSliderRow extends StatelessWidget {
             child: SizedBox(
               height: 30,
               child: Slider(
+                key: sliderKey,
                 value: value.clamp(min, max).toDouble(),
                 min: min,
                 max: max,

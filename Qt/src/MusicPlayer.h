@@ -2,9 +2,6 @@
 #include "LyricsController.h"
 #include "PlaybackQueue.h"
 #include "PlaybackReporter.h"
-#ifdef Q_OS_ANDROID
-#include "AndroidLyricon.h"
-#endif
 #include <QElapsedTimer>
 #include <QString>
 #include <memory>
@@ -29,7 +26,7 @@ class MusicPlayer : public QObject {
               bool loadPaused = false);
     /// 按完整 ID 顺序补全队列；直接调用时同步补全，独立播放服务运行时交给服务。
     void loadQueue(const QJsonArray &ids, const QJsonArray &known);
-    QJsonObject sessionState() const;
+    QJsonObject sessionState(bool includePlaybackState = false) const;
     void restoreSessionState(const QJsonObject &saved);
     void tick(double time, bool force = false);
 #ifdef RHINE_MUSICKIT
@@ -128,12 +125,6 @@ class MusicPlayer : public QObject {
 
   private:
     PlaybackReporter m_reporter;
-#ifdef Q_OS_ANDROID
-    AndroidLyricon m_lyricon;
-    bool m_lyriconSampleReady = false;
-    bool m_lyriconTrackEnded = false;
-    void syncLyricon();
-#endif
     Host *m_host;
     MusicApi *m_api;
     quint64 m_generation = 0;
@@ -169,7 +160,9 @@ class MusicPlayer : public QObject {
     void prepare(QJsonObject track, quint64 generation, bool reload = false, bool alreadyPlaying = false,
                  const QJsonObject &adoptedAudio = {}, const QString &previousTrackIdentity = {});
     QString effectivePlaybackQuality() const;
-    void finishOnlinePlayback(const QJsonObject &track, const QJsonObject &audio, bool reload = false);
+    void finishOnlinePlayback(const QJsonObject &track, const QJsonObject &audio, bool reload = false,
+                              std::optional<qint64> ended = std::nullopt);
+    void applyMediaState(const QJsonObject &update);
     enum class FailureReason { LocalAccess, LocalLoad, OnlineLoad, Provider, MissingSource, Backend };
     void fail(QString error, FailureReason reason, const QJsonObject &details = {});
 #if RHINE_SENTRY
@@ -187,7 +180,7 @@ class MusicPlayer : public QObject {
     QString m_appleOutgoingKey;
     QString m_appleIncomingKey;
 #ifdef RHINE_MUSICKIT
-    QJsonArray appleQueue() const;
+    void publishAppleQueue();
 #endif
     void prepareAppleTransition();
     void invalidateAppleTransition(bool keepSelection = false);

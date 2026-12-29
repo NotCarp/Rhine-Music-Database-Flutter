@@ -11,9 +11,8 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlin.math.roundToLong
 
-/** Shared v1 timeline conversion for both Flutter MethodChannel and Qt JNI. */
+/** Converts the canonical v1 timeline received from the LiteMode channel. */
 internal object LyriconDocument {
-    private const val MAX_DOCUMENT_CHARS = 512 * 1024
     private const val MAX_SOURCE_LINES = 5000
     private const val MAX_SOURCE_WORDS_PER_LINE = 96
     private const val UNKNOWN_DURATION_HOLD_MS = 4000.0
@@ -25,9 +24,9 @@ internal object LyriconDocument {
     private const val MAX_TOKENS = 128 * 1024
     private val numberToken = Regex("-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
 
-    // Reject an invalid channel envelope. A missing or invalid *document* is
-    // different: publish metadata alone so an old song's lyrics cannot linger.
-    fun fromChannel(args: Any?): Song? = LyriconPayload.readPayload {
+    // Validate only the shallow channel envelope on the caller thread so large
+    // document JSON parsing never blocks the Android main thread.
+    fun trackInputFromChannel(args: Any?): Pair<LyriconTrackInput, Long>? = LyriconPayload.readPayload {
         val input = args as? Map<*, *> ?: return null
         val id = input["id"] as? String ?: return null
         val title = input["title"] as? String ?: return null
@@ -35,14 +34,39 @@ internal object LyriconDocument {
         val duration = LyriconPayload.millis(input["durationMs"]) ?: return null
         val document = input["document"]
         if (document != null && document !is String) return null
-        song(id, title, artist, duration, document)
+        val extraOffset = when (val raw = input["offsetMs"]) {
+            null -> 0.0
+            is Int -> raw.toDouble()
+            is Long -> raw.toDouble()
+            is Float -> raw.toDouble().takeIf { it.isFinite() } ?: return null
+            is Double -> raw.takeIf { it.isFinite() } ?: return null
+            else -> return null
+        }
+        val seq = LyriconPayload.seq(input["seq"]) ?: return null
+        LyriconPayload.run {
+            LyriconTrackInput(id, title, artist, duration, document, extraOffset).bounded()
+        } to seq
     }
 
-    fun song(id: String, title: String, artist: String, durationMs: Long, document: String?): Song {
+    // Reject an invalid channel envelope. A missing or invalid *document* is
+    // different: publish metadata alone so an old song's lyrics cannot linger.
+    fun fromChannel(args: Any?): Song? {
+        val (track, _) = trackInputFromChannel(args) ?: return null
+        return song(track.id, track.title, track.artist, track.durationMs, track.document, track.offsetMs)
+    }
+
+    fun song(
+        id: String,
+        title: String,
+        artist: String,
+        durationMs: Long,
+        document: String?,
+        extraOffsetMs: Double = 0.0,
+    ): Song {
         val duration = durationMs.coerceIn(0L, LyriconPayload.MAX_MILLIS)
-        val lines = document?.takeIf { it.length <= MAX_DOCUMENT_CHARS }?.let { text ->
+        val lines = document?.takeIf { it.length <= LyriconPayload.MAX_DOCUMENT_CHARS }?.let { text ->
             LyriconPayload.readPayload {
-                parse(text.removePrefix("\uFEFF"))?.let { timeline(it, duration) }
+                parse(text.removePrefix("\uFEFF"))?.let { timeline(it, duration, extraOffsetMs) }
             }
         }.orEmpty()
         return LyriconPayload.buildSong(id, title, artist, duration, lines)
@@ -102,14 +126,17 @@ internal object LyriconDocument {
 
     private data class Row(val start: Double, val end: Double?, val text: String, val source: JsonObject)
 
-    private fun timeline(document: JsonObject, duration: Long): List<Map<String, Any?>> {
+    private fun timeline(document: JsonObject, duration: Long, extraOffsetMs: Double): List<Map<String, Any?>> {
         val version = document["version"] as? JsonPrimitive ?: return emptyList()
         if (version.isString || version.intOrNull != 1) return emptyList()
         val timing = document.string("timing")
         if (timing != "line" && timing != "word") return emptyList()
-        val offset = if ("offsetMs" in document) {
+        val baseOffset = if ("offsetMs" in document) {
             document.number("offsetMs") ?: return emptyList()
         } else 0.0
+        val extra = if (extraOffsetMs.isFinite()) extraOffsetMs else 0.0
+        val offset = baseOffset + extra
+        if (!offset.isFinite() || kotlin.math.abs(offset) > LyriconPayload.MAX_MILLIS) return emptyList()
         val input = document["lines"] as? JsonArray ?: return emptyList()
         if (input.size > MAX_SOURCE_LINES) return emptyList()
         val source = rows(input)

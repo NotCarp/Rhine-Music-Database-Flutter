@@ -26,6 +26,8 @@ import 'package:rhine_music_database/basic/basic_models.dart';
 import 'package:rhine_music_database/basic/platform_playback.dart';
 import 'package:rhine_music_database/basic/siren_controller.dart';
 import 'package:rhine_music_database/basic/siren_repository.dart';
+import 'package:rhine_music_database/lite/status_bar_lyrics/status_bar_lyrics_platform.dart';
+import 'package:rhine_music_database/lite/status_bar_lyrics/status_bar_lyrics_source.dart';
 import 'package:rhine_music_database/platform/lyricon.dart';
 import 'package:rhine_music_database/provider/provider_gateway.dart';
 
@@ -276,7 +278,23 @@ BasicController _controller(
   );
 }
 
+class _StatusBarRecorder extends Fake implements StatusBarLyricsPort {
+  final lines = <(String, String, bool)>[];
+
+  @override
+  Future<void> updateLyrics(
+    String primary,
+    String translation, {
+    required bool playing,
+  }) async {
+    lines.add((primary, translation, playing));
+  }
+}
+
 class _LyriconRecorder implements LyriconPort {
+  @override
+  Future<bool> refreshEnvironment() async => true;
+
   final updates = <Object?>[];
   Iterable<Map<String, Object?>> get songs =>
       updates.whereType<Map<String, Object?>>();
@@ -290,9 +308,23 @@ class _LyriconRecorder implements LyriconPort {
   Future<void> setSong(Map<String, Object?>? song) async => updates.add(song);
 
   @override
-  Future<void> setPlayback({required bool playing, required int positionMs}) async {
-    updates.add((playing: playing, position: positionMs));
+  Future<void> setPlayback({
+    required bool playing,
+    required int positionMs,
+    required int seq,
+  }) async {
+    updates.add((playing: playing, position: positionMs, seq: seq));
   }
+}
+
+void expectPlayback(
+  Object? value, {
+  required bool playing,
+  required int position,
+}) {
+  final actual = value as ({bool playing, int position, int seq});
+  expect(actual.playing, playing);
+  expect(actual.position, position);
 }
 
 class _LyricsGateway extends Fake implements ProviderGateway {
@@ -324,52 +356,157 @@ class _LyricsGateway extends Fake implements ProviderGateway {
 }
 
 void main() {
-  test('Lyricon follows actual playback, offset changes and queue clear', () async {
-    final server = _Server();
+  test('Lyricon 与官方状态栏共用在播快照，不依赖页面重建或重复发送全文', () async {
+    final server = _Server()..lyricText = '[00:00.00]A【a】\n[00:01.00]B【b】';
     final audio = _FakeAudio();
-    final port = _LyriconRecorder();
+    final rich = _LyriconRecorder();
+    final overlay = _StatusBarRecorder();
+    final statusBar = StatusBarLyricsOutputDispatcher(overlay);
     final controller = BasicController(
       audio: audio,
       repository: server.repository(),
-      lyriconPort: port,
+      lyricsOutputSink: statusBar,
+      narrowProgressNotify: true,
     );
     addTearDown(controller.dispose);
     await controller.boot();
     await _settle();
     await controller.openSong(controller.state.songs.first);
     await _settle();
-    audio.emit(const BasicAudioState(
-      playing: true, durationMs: 10000, positionMs: 600, generation: 1,
-    ));
-    expect(port.updates, isEmpty);
+
+    Future<void> sample(
+      double seconds,
+      double position, {
+      bool playing = true,
+    }) async {
+      audio.emit(
+        audio.state.copyWith(
+          playing: playing,
+          buffering: false,
+          durationMs: 10000,
+          positionMs: position,
+        ),
+      );
+      controller.pumpForTest(seconds);
+      await _settle();
+    }
+
+    await sample(0.2, 0);
+    expect(overlay.lines.last, ('A', 'a', true));
+    final first = controller.lyricsOutput;
+    final lineCount = overlay.lines.length;
+    controller.attachLyricon(rich);
+    expect(rich.updates, isEmpty);
     controller.setLyriconEnabled(true);
     await _settle();
-    expect(port.updates.first, true);
-    Map<String, Object?> song() =>
-        port.updates.whereType<Map<String, Object?>>().last;
-    expect(song()['title'], controller.state.playingTrack?.title);
-    Map document() => jsonDecode(song()['document']! as String) as Map;
-    expect(document()['lines'][1]['startMs'], 1000);
-    expect(document()['offsetMs'], 0);
-    expect(port.updates.last, (playing: true, position: 600));
-    audio.emit(const BasicAudioState(
-      durationMs: 10000, positionMs: 4000, generation: 1,
-    ));
+    expect(rich.songs.single['id'], first.trackKey);
+    expect(rich.document['lines'], first.richDocument!['lines']);
+    expectPlayback(rich.updates.last, playing: true, position: 0);
+
+    int rebuilds = 0;
+    controller.addListener(() => rebuilds++);
+    await sample(0.4, 300);
+    expect(overlay.lines, hasLength(lineCount));
+    expectPlayback(rich.updates.last, playing: true, position: 300);
+    await sample(0.6, 1500);
+    expect(rebuilds, 0);
+    expect(controller.lyricsOutput.document, same(first.document));
+    expect(controller.lyricsOutput.lyricIndex, 1);
+    expect(overlay.lines.last, ('B', 'b', true));
+    expect(overlay.lines, hasLength(lineCount + 1));
+    expectPlayback(rich.updates.last, playing: true, position: 1500);
+    await sample(0.8, 1500, playing: false);
+    expect(overlay.lines.last, ('B', 'b', false));
+    expectPlayback(rich.updates.last, playing: false, position: 1500);
+    final beforeResume = overlay.lines.length;
+    statusBar.replay(controller.lyricsOutput);
     await _settle();
-    expect(port.updates.last, (playing: false, position: 4000));
-    expect(port.updates.whereType<Map<String, Object?>>().length, 1);
-    await controller.shiftLyricsOffset(300);
+    expect(overlay.lines, hasLength(beforeResume + 1));
+    expect(overlay.lines.last, ('B', 'b', false));
+    expect(rich.songs, hasLength(1));
+
+    final pending = Completer<SirenHttpResult>();
+    server.lyricsGet = (_) => pending.future;
+    final start = overlay.lines.length;
+    await controller.openSong(controller.state.songs[1]);
     await _settle();
-    expect(document()['offsetMs'], 300);
-    expect(document()['lines'][1]['startMs'], 1000);
-    expect(port.updates.last, (playing: false, position: 4000));
+    await sample(1.0, 200);
+    expect(rich.songs.last['id'], 'siren:s2');
+    expect(rich.songs.last['document'], isNull);
+    expect(controller.lyricsOutput.lyrics, isEmpty);
+    expect(overlay.lines.skip(start).map((e) => e.$1), everyElement(isEmpty));
+    expect(overlay.lines.last, ('', '', true));
+    pending.complete(_text('[00:00.00]C【c】'));
+    await _settle();
+    expect(overlay.lines.last, ('C', 'c', true));
+    expect(rich.document['lines'].single['text'], 'C');
+    expect(controller.lyricsOutput.document, isNot(same(first.document)));
     controller.clearQueue();
     await _settle();
-    expect(port.updates.last, isNull);
-    controller.setLyriconEnabled(false);
-    await _settle();
-    expect(port.updates.last, false);
+    expect(overlay.lines.last, ('', '', false));
+    expect(rich.songs.last['clear'], true);
+    expect(controller.lyricsOutput.hasTrack, isFalse);
   });
+
+  test(
+    'Lyricon follows actual playback, offset changes and queue clear',
+    () async {
+      final server = _Server();
+      final audio = _FakeAudio();
+      final port = _LyriconRecorder();
+      final controller = BasicController(
+        audio: audio,
+        repository: server.repository(),
+        lyriconPort: port,
+      );
+      addTearDown(controller.dispose);
+      await controller.boot();
+      await _settle();
+      await controller.openSong(controller.state.songs.first);
+      await _settle();
+      audio.emit(
+        const BasicAudioState(
+          playing: true,
+          durationMs: 10000,
+          positionMs: 600,
+          generation: 1,
+        ),
+      );
+      expect(port.updates, isEmpty);
+      controller.setLyriconEnabled(true);
+      await _settle();
+      expect(port.updates.first, true);
+      Map<String, Object?> song() =>
+          port.updates.whereType<Map<String, Object?>>().last;
+      expect(song()['title'], controller.state.playingTrack?.title);
+      Map document() => jsonDecode(song()['document']! as String) as Map;
+      expect(document()['lines'][1]['startMs'], 1000);
+      expect(document()['offsetMs'], 0);
+      expectPlayback(port.updates.last, playing: true, position: 600);
+      audio.emit(
+        const BasicAudioState(
+          durationMs: 10000,
+          positionMs: 4000,
+          generation: 1,
+        ),
+      );
+      await _settle();
+      expectPlayback(port.updates.last, playing: false, position: 4000);
+      expect(port.updates.whereType<Map<String, Object?>>().length, 1);
+      await controller.shiftLyricsOffset(300);
+      await _settle();
+      expect(document()['offsetMs'], 0);
+      expect(song()['offsetMs'], 300.0);
+      expect(document()['lines'][1]['startMs'], 1000);
+      expectPlayback(port.updates.last, playing: false, position: 4000);
+      controller.clearQueue();
+      await _settle();
+      expect(port.updates.last, {'clear': true, 'seq': isA<int>()});
+      controller.setLyriconEnabled(false);
+      await _settle();
+      expect(port.updates.last, false);
+    },
+  );
 
   group('Lyricon / 上游歌词', () {
     late _Server server;
@@ -414,7 +551,7 @@ void main() {
       await reportPlaying(300);
       expect(port.songs.last['id'], 'siren:s1');
       expect(port.songs.last['document'], isNull);
-      expect(port.updates.last, (playing: true, position: 300));
+      expectPlayback(port.updates.last, playing: true, position: 300);
 
       await controller.openSong(controller.state.songs[1]);
       await _settle();
@@ -427,13 +564,13 @@ void main() {
       );
       expect(port.songs.last['id'], 'siren:s2');
       expect(port.songs.last['document'], isNull);
-      expect(port.updates.last, (playing: true, position: 1200));
+      expectPlayback(port.updates.last, playing: true, position: 1200);
 
       current.complete(_text('\uFEFF[00:01.00]新曲🎧 &amp; e\u0301【译文】'));
       await _settle();
       expect(port.document['lines'].single['text'], '新曲🎧 & e\u0301');
       expect(port.document['lines'].single['translation'], '译文');
-      expect(port.updates.last, (playing: true, position: 1200));
+      expectPlayback(port.updates.last, playing: true, position: 1200);
       final count = port.updates.length;
       old.complete(_text('[00:00.00]过期'));
       await _settle();
@@ -460,7 +597,76 @@ void main() {
       '歌词部分响应': (_) async => _text('[00:01.00]未完成', statusCode: 206),
       'UTF-8 截断': (_) async =>
           const SirenHttpResult(statusCode: 200, bytes: [0xf0, 0x9f]),
+      '超出 UTF-16 码元上限（limit+1 ASCII）': (_) async =>
+          _text('[00:01.00]${'a' * (sirenMaxLyricLength - 9)}'),
     };
+
+    test(
+      'SirenRepository.lyricsText 与 JS 保持一致的 limit-1/limit/limit+1 与 BOM 边界',
+      () async {
+        Future<String> fetchBytes(List<int> bytes, {int statusCode = 200}) {
+          final repo = SirenRepository(
+            baseUri: Uri.parse('https://example.test'),
+            get: (_) async =>
+                SirenHttpResult(statusCode: statusCode, bytes: bytes),
+          );
+          return repo.lyricsText('https://file.test/boundary.lrc');
+        }
+
+        const bom = <int>[0xef, 0xbb, 0xbf];
+        final limitMinusOne = 'a' * (sirenMaxLyricLength - 1);
+        final atLimitAscii = 'a' * sirenMaxLyricLength;
+        final overLimitAscii = 'a' * (sirenMaxLyricLength + 1);
+        expect(
+          (await fetchBytes(utf8.encode(limitMinusOne))).length,
+          sirenMaxLyricLength - 1,
+        );
+        expect(
+          (await fetchBytes(utf8.encode(atLimitAscii))).length,
+          sirenMaxLyricLength,
+        );
+        await expectLater(
+          fetchBytes(utf8.encode(overLimitAscii)),
+          throwsA(isA<SirenException>()),
+        );
+
+        // Leading UTF-8 BOM is stripped before UTF-16 code-unit counting, matching JS TextDecoder.
+        final atLimitCjk = '词' * sirenMaxLyricLength;
+        expect(
+          (await fetchBytes(<int>[...bom, ...utf8.encode(atLimitCjk)])).length,
+          sirenMaxLyricLength,
+        );
+        await expectLater(
+          fetchBytes(<int>[...bom, ...utf8.encode('$atLimitCjk词')]),
+          throwsA(isA<SirenException>()),
+        );
+
+        // A second BOM is data after the decoder consumes the first one; keep
+        // the surviving U+FEFF in the UTF-16 length just like JS TextDecoder.
+        final doubleBomMinusOne = '词' * (sirenMaxLyricLength - 1);
+        final decodedDoubleBom = await fetchBytes(<int>[
+          ...bom,
+          ...bom,
+          ...utf8.encode(doubleBomMinusOne),
+        ]);
+        expect(decodedDoubleBom, '\uFEFF$doubleBomMinusOne');
+        await expectLater(
+          fetchBytes(<int>[...bom, ...bom, ...utf8.encode(atLimitCjk)]),
+          throwsA(isA<SirenException>()),
+        );
+
+        // Multi-byte supplementary emoji (2 UTF-16 code units / 4 UTF-8 bytes each).
+        final emojiAtLimit = '🎵' * (sirenMaxLyricLength ~/ 2);
+        expect(
+          (await fetchBytes(utf8.encode(emojiAtLimit))).length,
+          sirenMaxLyricLength,
+        );
+        await expectLater(
+          fetchBytes(utf8.encode('${emojiAtLimit}a')),
+          throwsA(isA<SirenException>()),
+        );
+      },
+    );
     for (final failure in failures.entries) {
       test('${failure.key} 不沿用上首歌词、不阻止音频，显式重试可恢复', () async {
         await controller.openSong(controller.state.songs.first);
@@ -479,7 +685,7 @@ void main() {
           port.songs.where((song) => song['id'] == 'siren:s2'),
           everyElement(containsPair('document', null)),
         );
-        expect(port.updates.last, (playing: true, position: 600));
+        expectPlayback(port.updates.last, playing: true, position: 600);
 
         server.lyricsGet = (_) async => _text('[00:00.00]已恢复');
         await controller.retry();
@@ -488,7 +694,7 @@ void main() {
         expect(server.calls.where((u) => u.path == '/s2.lrc'), hasLength(2));
         expect(port.songs.last['id'], 'siren:s2');
         expect(port.document['lines'].single['text'], '已恢复');
-        expect(port.updates.last, (playing: true, position: 850));
+        expectPlayback(port.updates.last, playing: true, position: 850);
       });
     }
 
@@ -506,7 +712,7 @@ void main() {
       expect(server.calls.where((u) => u.path == '/s1.lrc'), hasLength(1));
       expect(port.songs.last['id'], 'siren:s1');
       expect(port.songs.last['document'], isNull);
-      expect(port.updates.last, (playing: true, position: 400));
+      expectPlayback(port.updates.last, playing: true, position: 400);
     });
 
     test('插件断流后重新播放同一 ID，首代迟到的逐词文档不能覆盖新代', () async {
@@ -545,7 +751,7 @@ void main() {
       expect(controller.state.lyricStatus, 'empty');
       expect(port.songs.last['title'], 'B');
       expect(port.songs.last['document'], isNull);
-      expect(port.updates.last, (playing: true, position: 450));
+      expectPlayback(port.updates.last, playing: true, position: 450);
 
       await play('A');
       await reportPlaying(500);
@@ -553,7 +759,7 @@ void main() {
       await _settle();
       expect(port.songs.last['title'], 'A');
       expect(port.document['lines'].single['words'].single['text'], '新');
-      expect(port.updates.last, (playing: true, position: 500));
+      expectPlayback(port.updates.last, playing: true, position: 500);
       final count = port.updates.length;
       gateway.requests.first.complete(words('旧'));
       await _settle();
@@ -845,7 +1051,9 @@ void main() {
       );
       addTearDown(controller.dispose);
       int notifies = 0;
+      int lyricLineNotifies = 0;
       controller.addListener(() => notifies += 1);
+      controller.lyricLineIndex.addListener(() => lyricLineNotifies += 1);
       await controller.boot();
       await _settle();
       await controller.openSong(controller.state.songs.first);
@@ -863,6 +1071,7 @@ void main() {
       controller.pumpForTest(0.2);
       final int startNotifies = notifies;
       expect(startNotifies, greaterThan(0));
+      lyricLineNotifies = 0;
 
       // 纯进度拍：只有 position 变化 → 不 notifyListeners，但快照与窄通道都更新。
       notifies = 0;
@@ -879,6 +1088,7 @@ void main() {
       expect(controller.state.durationMs, 10000);
       expect(controller.playbackPosition.value.positionMs, 1200);
       expect(controller.playbackPosition.value.durationMs, 10000);
+      expect(lyricLineNotifies, 0, reason: '未跨歌词行时不应触发歌词窄通道');
       expect(notifies, 0, reason: '进度拍不得惊动全树（滚动掉帧的根源）');
 
       // 歌词活动行变化：同样只走 lyricLineIndex 窄通道。
@@ -894,6 +1104,7 @@ void main() {
       controller.pumpForTest(0.4);
       expect(controller.state.lyricIndex, 1);
       expect(controller.lyricLineIndex.value, 1);
+      expect(lyricLineNotifies, 1, reason: '歌词行推进必须触发歌词窄通道');
       expect(notifies, 0, reason: '歌词行推进也是进度拍');
 
       // 暂停是真实状态变化：恢复 notifyListeners。
@@ -1015,8 +1226,10 @@ void main() {
           generation: 1,
         ),
       );
-      controller.pumpForTest(0.3);
+      // Avoid the strict 100 ms boundary: 600.3 - 600.2 rounds below 0.1.
+      controller.pumpForTest(0.4);
       expect(controller.state.lyricIndex, 2);
+      expect(controller.lyricsOutput.lyricIndex, 2);
 
       audio.emit(
         const BasicAudioState(
@@ -1026,7 +1239,7 @@ void main() {
           generation: 1,
         ),
       );
-      controller.pumpForTest(0.4);
+      controller.pumpForTest(0.6);
       expect(controller.state.lyricIndex, 2, reason: '最后一行保持到结束');
     });
 

@@ -2,6 +2,9 @@
 // 因此表达式位置的 `java.util.Properties()` / `java.io.File(...)` 会被解析成对该 accessor 的
 // 成员访问（Unresolved reference 'util' / 'io'）。改为导入具体类型并使用非限定名。
 import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Properties
 
 plugins {
@@ -81,7 +84,10 @@ if (releaseSigningMessage != null) {
 
 android {
     namespace = "rhine.music.database"
-    // Lyricon provider 及其 AndroidX Core 依赖要求 API 37.0；不改变 Qt kit。
+    // DEDUP-43：SDK 三轴显式 pin 到 Qt 构建真值，不随 flutter.* 工具链漂移。
+    // 真值来源：output/android-build/Qt/android-build/gradle.properties
+    // （androidCompileSdkVersion / qtMinSdkVersion / qtTargetSdkVersion）。
+    // DEDUP-43：compileSdk 对齐 Qt androidCompileSdkVersion=android-37.0（Android 17 / API 37）。
     compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
@@ -96,14 +102,23 @@ android {
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         // DEDUP-43：minSdk 对齐 Qt qtMinSdkVersion=28（显式 pin，不随 flutter.* 漂移）。
         minSdk = 28
-        // DEDUP-43：targetSdk 对齐 Qt qtTargetSdkVersion=36（显式 pin，不随 flutter.* 漂移）。
-        targetSdk = 36
+        // DEDUP-43：targetSdk 对齐 Qt qtTargetSdkVersion=37（Android 17；大屏 sw>=600dp
+        // 方向/尺寸限制由系统忽略，FullMode 由响应式 HUD 跟随窗口尺寸与系统旋转）。
+        targetSdk = 37
         // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
         // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
         // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+
+        // nodehost 由 Gradle/NDK 的 externalNativeBuild 编译；显式钉住 NDK 的
+        // 弹性页大小支持，避免外部或旧缓存把它退回 4 KB 对齐。
+        externalNativeBuild {
+            cmake {
+                arguments += "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
+            }
+        }
     }
 
     // release 签名配置只在材料完整时注册；材料缺失时守卫（配置阶段 + android{} 之后的任务
@@ -269,6 +284,58 @@ fun isElfBinary(file: File): Boolean {
         header[3] == 'F'.code.toByte()
 }
 
+/** ELF64（arm64-v8a）所有 PT_LOAD 段是否按 16 KB 整数倍对齐，且 vaddr/offset 同余。 */
+fun isElf16KbAligned(file: File): Boolean {
+    return try {
+        RandomAccessFile(file, "r").use { input ->
+            if (input.length() < 64) return@use false
+            val header = ByteArray(64)
+            input.readFully(header)
+            if (header[0] != 0x7f.toByte() ||
+                header[1] != 'E'.code.toByte() ||
+                header[2] != 'L'.code.toByte() ||
+                header[3] != 'F'.code.toByte() ||
+                header[4] != 2.toByte() ||
+                header[5] != 1.toByte()
+            ) {
+                return@use false
+            }
+            val phOffset = ByteBuffer.wrap(header, 32, 8).order(ByteOrder.LITTLE_ENDIAN).getLong()
+            val phEntrySize =
+                ByteBuffer.wrap(header, 54, 2).order(ByteOrder.LITTLE_ENDIAN).getShort().toInt() and 0xffff
+            val phCount =
+                ByteBuffer.wrap(header, 56, 2).order(ByteOrder.LITTLE_ENDIAN).getShort().toInt() and 0xffff
+            if (phOffset < 0 || phEntrySize < 56 || phCount <= 0 || phCount > 4096) {
+                return@use false
+            }
+            if (phOffset + phEntrySize.toLong() * phCount > input.length()) {
+                return@use false
+            }
+            val entry = ByteArray(phEntrySize)
+            var loadCount = 0
+            for (index in 0 until phCount) {
+                input.seek(phOffset + phEntrySize.toLong() * index)
+                input.readFully(entry)
+                val programHeader = ByteBuffer.wrap(entry).order(ByteOrder.LITTLE_ENDIAN)
+                if (programHeader.getInt(0) != 1) continue
+                val offset = programHeader.getLong(8)
+                val vaddr = programHeader.getLong(16)
+                val align = programHeader.getLong(48)
+                if (align < 16384L || align % 16384L != 0L) {
+                    return@use false
+                }
+                if (Math.floorMod(vaddr - offset, align) != 0L) {
+                    return@use false
+                }
+                loadCount += 1
+            }
+            loadCount > 0
+        }
+    } catch (_: Exception) {
+        false
+    }
+}
+
 /** 按 libs.xml 的清单核对 staging，返回缺失/损坏项（每条形如 "libs/arm64-v8a/libQt6Core_arm64-v8a.so"）。 */
 fun qtRuntimeDefects(deployDir: File): List<String> {
     val libsXml = File(deployDir, "res/values/libs.xml")
@@ -322,6 +389,16 @@ fun qtRuntimeDefects(deployDir: File): List<String> {
             defects.add("libs/$abi/libRhineMusicDatabase_$abi.so（Qt 应用库）")
         } else if (appLibs.none { isElfBinary(it) }) {
             defects.add("libs/$abi/${appLibs.first().name}（不是 ELF）")
+        }
+    }
+    // 不只核对清单：staging 里所有 .so（Qt、插件、应用主库、libnode、libc++）都必须
+    // 按 Android 15+ 的 16 KB 页对齐，4 KB 预编译库在这里就阻断打包。
+    if (libsDir.isDirectory) {
+        for (file in libsDir.walkTopDown().filter { it.isFile && it.name.endsWith(".so") }) {
+            if (isElfBinary(file) && !isElf16KbAligned(file)) {
+                val relative = file.relativeTo(libsDir).path.replace(File.separatorChar, '/')
+                defects.add("libs/$relative（未按 16 KB 页对齐）")
+            }
         }
     }
     val rcc = File(deployDir, "assets/android_rcc_bundle.rcc")

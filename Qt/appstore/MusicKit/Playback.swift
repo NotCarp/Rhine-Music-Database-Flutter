@@ -16,7 +16,90 @@ final class Playback {
     private var lastStatus: MusicKit.MusicPlayer.PlaybackStatus?
 
     private var lookup: Task<Void, Never>?
+    private var variantLookup: Task<Void, Never>?
     private var trackID = ""
+    private var fallbackAudioVariant = ""
+    var onStateChanged: (() -> Void)?
+
+    private static func label(for variant: MusicKit.AudioVariant?) -> String {
+        switch variant {
+        case .highResolutionLossless: return "高解析度无损"
+        case .lossless: return "无损"
+        case .dolbyAtmos: return "杜比全景声"
+        case .dolbyAudio: return "杜比音频"
+        case .spatialAudio: return "空间音频"
+        case .lossyStereo: return "立体声"
+        default: return ""
+        }
+    }
+
+    private static func highestVariant(from variants: [MusicKit.AudioVariant]?) -> String {
+        guard let variants, !variants.isEmpty else { return "" }
+        let priority: [MusicKit.AudioVariant] = [
+            .highResolutionLossless,
+            .lossless,
+            .dolbyAtmos,
+            .dolbyAudio,
+            .spatialAudio,
+            .lossyStereo,
+        ]
+        for candidate in priority where variants.contains(candidate) {
+            return label(for: candidate)
+        }
+        return ""
+    }
+
+    private static func highestVariant(fromRaw raw: [String]?) -> String {
+        guard let raw, !raw.isEmpty else { return "" }
+        let priority: [(String, String)] = [
+            ("hi-res-lossless", "高解析度无损"),
+            ("lossless", "无损"),
+            ("dolby-atmos", "杜比全景声"),
+            ("dolby-audio", "杜比音频"),
+            ("spatial-audio", "空间音频"),
+            ("lossy-stereo", "立体声"),
+        ]
+        for (key, name) in priority where raw.contains(key) {
+            return name
+        }
+        return ""
+    }
+
+    private func refreshFallbackAudioVariant(for track: Object?, song: Song?) {
+        variantLookup?.cancel()
+        variantLookup = nil
+        let songVariant = Self.highestVariant(from: song?.audioVariants)
+        let rawVariant = Self.highestVariant(fromRaw: track?["audioVariants"] as? [String])
+        fallbackAudioVariant = songVariant.isEmpty ? rawVariant : songVariant
+#if os(macOS) && !USE_MUSICKIT_LOCAL
+        guard fallbackAudioVariant.isEmpty else { return }
+        let candidates = [
+            track?.text("catalogId") ?? "",
+            track?.text("id") ?? "",
+            song?.id.rawValue ?? "",
+            trackID,
+        ]
+        // 仅接受纯数字目录 ID，避免将纯资料库曲目的 i.xxx 误作目录 ID 请求导致 404。
+        guard let catalogID = candidates.first(where: {
+            !$0.isEmpty && $0.count <= 20 && $0.allSatisfy { $0.isASCII && $0.isNumber }
+        }) else {
+            return
+        }
+        let generation = progress.generation
+        let activeTrack = trackID
+        variantLookup = Task {
+            let variants = await Catalog.fetchAudioVariants(catalogID)
+            guard !Task.isCancelled, generation == progress.generation, trackID == activeTrack else {
+                return
+            }
+            let resolved = Self.highestVariant(fromRaw: variants)
+            if !resolved.isEmpty && fallbackAudioVariant != resolved {
+                fallbackAudioVariant = resolved
+                onStateChanged?()
+            }
+        }
+#endif
+    }
 
     private func resolve(_ track: Object) async throws -> Song {
         for id in try Resources.playbackIDs(track) {
@@ -57,54 +140,82 @@ final class Playback {
     }
 
     func load(_ track: Object, position: Double, paused: Bool, crossfade: Bool) async throws {
-        stop()
+        // 切歌时不先清空系统队列，避免触发 mediaplaybackd 拆队/重建竞态导致 code=6。
+        resetSession(stopPlayer: false)
         active = true
         let token = progress.generation
         progress.request(!paused)
         preparing = true
         let job = Task {
             guard MusicAuthorization.currentStatus == .authorized else { throw MusicFailure.authorization }
-            let song = try await resolve(track)
+            var activeSong = try await resolve(track)
             try Task.checkCancellation()
-            guard song.playParameters != nil else {
+            guard activeSong.playParameters != nil else {
                 throw PlaybackFailure(stage: .parameters, cause: MusicFailure.message("此歌曲没有可用的播放参数。"))
             }
-            duration = song.duration ?? (track["duration"] as? Double ?? 0) / 1000
+            duration = activeSong.duration ?? (track["duration"] as? Double ?? 0) / 1000
             trackID = track.text("id")
-            // Apple requires the transition to be set before assigning the queue.
+#if os(iOS)
+            // iOS 必须在设置队列之前指定过渡方式。
             player.transition = crossfade ? .crossfade : .none
-            let first = Entry(song)
-            let mode = track.text("queueMode")
-            let selected: MappedEntry = (first, PlaybackState.Upcoming(entryID: first.id, trackID: trackID,
-                                                                       duration: duration, songID: song.id.rawValue))
-            try Task.checkCancellation()
-            install([selected], current: first)
-            applyRepeat(mode, complete: (track["queueSize"] as? Int ?? 1) <= 1)
-            player.state.shuffleMode = MusicPlayer.ShuffleMode.off
-            do { try await player.prepareToPlay() }
-            catch {
-                try Task.checkCancellation()
-#if !USE_MUSICKIT_LOCAL
-                // 资料库参数失效时只重试这一首，保留 Qt 的曲目身份。
-                guard PlaybackFailure.canRetryCatalog(error, track: track) else {
-                    throw PlaybackFailure(stage: .prepare, cause: error)
-                }
-                do {
-                    let catalogSong = try await Catalog.fetchSong(trackID)
-                    try Task.checkCancellation()
-                    let replacement = Entry(catalogSong)
-                    duration = catalogSong.duration ?? duration
-                    let retry = PlaybackState.Upcoming(entryID: replacement.id, trackID: trackID,
-                                                       duration: duration, songID: catalogSong.id.rawValue)
-                    install([(replacement, retry)], current: replacement)
-                    try await player.prepareToPlay()
-                } catch {
-                    throw PlaybackFailure(stage: .prepare, cause: error)
-                }
-#else
-                throw PlaybackFailure(stage: .prepare, cause: error)
 #endif
+            let mode = track.text("queueMode")
+            let isSingle = (track["queueSize"] as? Int ?? 1) <= 1
+            @MainActor func installActive(_ song: Song) {
+                refreshFallbackAudioVariant(for: track, song: song)
+                let entry = Entry(song)
+                let selected: MappedEntry = (
+                    entry,
+                    PlaybackState.Upcoming(
+                        entryID: entry.id,
+                        trackID: trackID,
+                        duration: duration,
+                        songID: song.id.rawValue
+                    )
+                )
+                install([selected], current: entry)
+                applyRepeat(mode, complete: isSingle)
+                player.state.shuffleMode = MusicPlayer.ShuffleMode.off
             }
+            try Task.checkCancellation()
+            installActive(activeSong)
+            try await PlaybackFailure.prepareWithRetry(
+                track: track,
+                sleep: { delayMs in
+                    try await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
+                },
+                prepare: {
+                    try await player.prepareToPlay()
+                },
+                applyStep: { step in
+                    switch step {
+                    case .reinstallCurrent:
+                        installActive(activeSong)
+                    case .refreshCatalog(_, let preferNativeCatalog):
+#if !USE_MUSICKIT_LOCAL
+                        Catalog.evictSongs(for: track)
+                        let refreshed = preferNativeCatalog
+                            ? try await Catalog.fetchNativeSong(trackID)
+                            : try await Catalog.fetchSong(trackID)
+                        try Task.checkCancellation()
+                        activeSong = refreshed
+                        duration = refreshed.duration ?? duration
+                        installActive(activeSong)
+#else
+                        installActive(activeSong)
+#endif
+                    case .refreshLibrary:
+#if !USE_MUSICKIT_LOCAL
+                        Catalog.evictSongs(for: track)
+#endif
+                        let refreshed = try await resolve(track)
+                        try Task.checkCancellation()
+                        activeSong = refreshed
+                        duration = refreshed.duration ?? duration
+                        installActive(activeSong)
+                    }
+                }
+            )
             try Task.checkCancellation()
             if position > 0 { player.playbackTime = position / 1000 }
             if requested {
@@ -155,6 +266,7 @@ final class Playback {
         guard let next = progress.advance(to: matched.entryID) else { return }
         trackID = next.trackID
         duration = next.duration > 0 ? next.duration : (song?.duration ?? 0)
+        refreshFallbackAudioVariant(for: nil, song: song)
     }
 
     private typealias MappedEntry = (entry: Entry, track: PlaybackState.Upcoming)
@@ -280,11 +392,14 @@ final class Playback {
         return true
     }
 
-    private func stop() {
+    private func resetSession(stopPlayer: Bool) {
         lookup?.cancel()
         lookup = nil
+        variantLookup?.cancel()
+        variantLookup = nil
         queuedUpdate = nil
         trackID = ""
+        fallbackAudioVariant = ""
         lastStatus = nil
         installed = []
         lastEntryID = nil
@@ -294,11 +409,15 @@ final class Playback {
         preparing = false
         duration = 0
         failure = ""
-        if active {
+        if stopPlayer && active {
             player.stop()
             player.queue = []
             active = false
         }
+    }
+
+    private func stop() {
+        resetSession(stopPlayer: true)
     }
 
     func control(_ action: String, _ value: Double) {
@@ -372,15 +491,9 @@ final class Playback {
             "error": progress.lostQueue ? "Apple Music 播放服务中断，请重新播放。" : failure,
             "recoverable": false,
         ]
-        switch player.state.audioVariant {
-        case .lossless: result["audioVariant"] = "无损"
-        case .highResolutionLossless: result["audioVariant"] = "高解析度无损"
-        case .dolbyAtmos: result["audioVariant"] = "杜比全景声"
-        case .dolbyAudio: result["audioVariant"] = "杜比音频"
-        case .lossyStereo: result["audioVariant"] = "立体声"
-        case .spatialAudio: result["audioVariant"] = "空间音频"
-        default: result["audioVariant"] = ""
-        }
+        let liveVariant = Self.label(for: player.state.audioVariant)
+        // macOS 的 MusicPlayer.State.audioVariant 恒为 nil，回退显示曲目目录支持的最高音质档位。
+        result["audioVariant"] = liveVariant.isEmpty ? fallbackAudioVariant : liveVariant
         return result
     }
 }

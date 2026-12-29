@@ -1,7 +1,8 @@
 diff --git a/rust/src/api/audio_api.rs b/rust/src/api/audio_api.rs
+index 8da202c4..d71ef15c 100644
 --- a/rust/src/api/audio_api.rs
 +++ b/rust/src/api/audio_api.rs
-@@ -309,6 +309,32 @@
+@@ -318,6 +318,32 @@ fn explicit_native_dsd_error(
      None
  }
  
@@ -34,7 +35,7 @@ diff --git a/rust/src/api/audio_api.rs b/rust/src/api/audio_api.rs
  pub fn set_dsd_track_rate(rate: u32) {
      let _guard = lock_dsd_context();
      CURRENT_DSD_TRACK_RATE.store(rate, Ordering::Relaxed);
-@@ -720,11 +746,15 @@
+@@ -702,12 +728,21 @@ fn plan_track_engine_config(path: &PathBuf) -> Result<TrackEnginePlan, String> {
                  .map_err(|e| format!("Failed to probe DSD rate for {}: {}", path.display(), e))?;
              let dsd_rate = DsdRate::from_sample_rate(decoder.sample_rate())
                  .ok_or_else(|| format!("Unsupported DSD sample rate: {}", decoder.sample_rate()))?;
@@ -45,21 +46,28 @@ diff --git a/rust/src/api/audio_api.rs b/rust/src/api/audio_api.rs
                  Some(dsd_rate),
                  Some(decoder.channels()),
              );
+-            let sample_rate = resolve_dsd_engine_sample_rate(dsd_rate, decoder.channels(), mode, false)?
 +            if let Some(error) = explicit_native_dsd_error(requested_mode, mode) {
 +                return Err(error);
 +            }
-             let sample_rate = resolve_dsd_engine_sample_rate(path, mode, false)?
++            let sample_rate = resolve_dsd_engine_sample_rate(
++                dsd_rate,
++                decoder.channels(),
++                mode,
++                false,
++            )?
                  .unwrap_or(DEFAULT_ENGINE_SAMPLE_RATE);
              Ok(TrackEnginePlan {
-@@ -1578,6 +1608,7 @@
-             let dsd_rate_enum = DsdRate::from_sample_rate(dsd_sample_rate);
+                 sample_rate,
+@@ -1582,6 +1617,7 @@ pub fn audio_play(
+                 .ok_or_else(|| format!("Unsupported DSD sample rate: {dsd_sample_rate}"))?;
              set_dsd_track_rate(dsd_sample_rate);
              set_dsd_source_channels(dsd_source_channels);
 +            let context_rollback = DsdContextRollback::new();
              clear_dsd_native_failure();
              let mut effective_mode = effective_dsd_output_mode_for_rate_and_channels(
                  requested_mode,
-@@ -1667,7 +1698,11 @@
+@@ -1668,7 +1704,11 @@ pub fn audio_play(
                  handle.set_dop_override(is_raw)?;
                  handle.play_prepared(source, DecoderHandle::Dsd(thread))
              })?;
@@ -72,15 +80,15 @@ diff --git a/rust/src/api/audio_api.rs b/rust/src/api/audio_api.rs
          }
          crate::audio::decoder_handle::FileType::WavPack => {
              clear_dsd_track_rate();
-@@ -1754,6 +1789,7 @@
-                 let dsd_rate_enum = DsdRate::from_sample_rate(dsd_sample_rate);
+@@ -1757,6 +1797,7 @@ pub fn audio_queue_next(
+                     .ok_or_else(|| format!("Unsupported DSD sample rate: {dsd_sample_rate}"))?;
                  set_dsd_track_rate(dsd_sample_rate);
                  set_dsd_source_channels(dsd_source_channels);
 +                let context_rollback = DsdContextRollback::new();
                  clear_dsd_native_failure();
                  let mut effective_mode = effective_dsd_output_mode_for_rate_and_channels(
                      requested_mode,
-@@ -1838,10 +1874,14 @@
+@@ -1838,10 +1879,14 @@ pub fn audio_queue_next(
                  )
                  .map_err(|e| format!("Failed to decode DSD: {}", e))?;
                  let is_raw = matches!(effective_mode, DsdOutputMode::Dop | DsdOutputMode::Native);
@@ -96,10 +104,11 @@ diff --git a/rust/src/api/audio_api.rs b/rust/src/api/audio_api.rs
              }
              crate::audio::decoder_handle::FileType::WavPack => {
                  clear_dsd_track_rate();
-@@ -2450,6 +2490,26 @@
+@@ -2465,6 +2510,26 @@ mod tests {
+         );
      }
  
-     #[test]
++    #[test]
 +    fn dsd_context_rollback_only_clears_the_observed_generation() {
 +        let _guard = DSD_CONTEXT_TEST_LOCK.lock().unwrap();
 +        clear_dsd_track_rate();
@@ -119,7 +128,6 @@ diff --git a/rust/src/api/audio_api.rs b/rust/src/api/audio_api.rs
 +        clear_dsd_track_rate();
 +    }
 +
-+    #[test]
+     #[test]
      fn stop_does_not_retire_a_newer_dsd_context() {
          let _guard = DSD_CONTEXT_TEST_LOCK.lock().unwrap();
-         clear_dsd_track_rate();

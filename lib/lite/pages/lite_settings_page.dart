@@ -1,5 +1,7 @@
 // [file] lite_settings_page.dart - 区块索引: [settings] [rows] [actions]
-import 'package:flutter/material.dart';
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart';
 
 import '../../basic/basic_player_preferences.dart';
@@ -30,11 +32,37 @@ class LiteSettingsController extends ChangeNotifier {
   String quality = '';
   double uiScale = 1;
   bool _lyriconEnabled = false;
+  bool? _lyriconReceiver;
+  int _lyriconProbe = 0;
   bool loaded = false;
   bool busy = false;
   bool _disposed = false;
 
+  // Saved opt-in stays revocable even when the receiver is no longer present.
   bool get lyriconEnabled => _lyriconEnabled;
+  bool get canToggleLyricon => _lyriconEnabled || _lyriconReceiver == true;
+  String get lyriconDescription => switch (_lyriconReceiver) {
+    true => lyriconSettingsDescription,
+    false when _lyriconEnabled => '未检测到可用接收端，已暂停发送。可关闭开关。',
+    false => '请安装并启用 HyperLyric 或 Lyricon，再返回此页。',
+    null => '正在检查 HyperLyric 或 Lyricon…',
+  };
+
+  void _applyLyricon() {
+    controller.setLyriconEnabled(_lyriconEnabled && _lyriconReceiver == true);
+  }
+
+  Future<bool> refreshLyriconEnvironment() async {
+    if (_disposed || !loaded || !controller.lyriconAvailable) return false;
+    final int revision = ++_lyriconProbe;
+    final bool available = await controller.refreshLyriconEnvironment();
+    if (_disposed || revision != _lyriconProbe) return false;
+    final bool changed = available != _lyriconReceiver;
+    _lyriconReceiver = available;
+    _applyLyricon();
+    if (changed) notifyListeners();
+    return available;
+  }
 
   Future<void> load() async {
     final Map<String, String> raw = await port.readAll();
@@ -54,11 +82,13 @@ class LiteSettingsController extends ChangeNotifier {
     controller.setSinglePlayAppend(
       raw['${basicSettingsPreferencePrefix}single-play-mode'] == 'append',
     );
+    loaded = true;
     if (controller.lyriconAvailable) {
       _lyriconEnabled = raw[lyriconPanelKey] == 'on';
-      controller.setLyriconEnabled(_lyriconEnabled);
+      if (!_lyriconEnabled) _applyLyricon();
+      // Never hold up plugin initialization or boot on a package lookup.
+      unawaited(refreshLyriconEnvironment());
     }
-    loaded = true;
     notifyListeners();
   }
 
@@ -86,6 +116,11 @@ class LiteSettingsController extends ChangeNotifier {
     busy = true;
     notifyListeners();
     try {
+      if (key == lyriconPreferenceKey &&
+          value == 'on' &&
+          !await refreshLyriconEnvironment()) {
+        return false;
+      }
       final String fullKey = '$basicSettingsPreferencePrefix$key';
       final bool written = await port.write(fullKey, value);
       if (!written || (await port.readAll())[fullKey] != value || _disposed) {
@@ -98,7 +133,7 @@ class LiteSettingsController extends ChangeNotifier {
         uiScale = _readUiScale(value);
       } else if (key == lyriconPreferenceKey) {
         _lyriconEnabled = value == 'on';
-        controller.setLyriconEnabled(_lyriconEnabled);
+        _applyLyricon();
       } else {
         quality = value;
         controller.setRemoteQuality(value);
@@ -140,6 +175,9 @@ class LiteSettingsPage extends StatelessWidget {
     required this.onPlugins,
     required this.onAudioSettings,
     this.onChooseProvider,
+    this.onStatusBarLyrics,
+    this.statusBarLyricsEnabled = false,
+    this.showStatusBarLyrics = true,
     this.login,
     this.variant = '',
     this.accountRestoring = false,
@@ -153,6 +191,9 @@ class LiteSettingsPage extends StatelessWidget {
   final VoidCallback onPlugins;
   final VoidCallback onAudioSettings;
   final VoidCallback? onChooseProvider;
+  final VoidCallback? onStatusBarLyrics;
+  final bool statusBarLyricsEnabled;
+  final bool showStatusBarLyrics;
   final LoginController? login;
   final String variant;
   final bool accountRestoring;
@@ -190,6 +231,7 @@ class LiteSettingsPage extends StatelessWidget {
       // 四行同时闪变、值文本跳位——就是「点设置时列表闪烁位移」的来源。
       // 重入防护放进各 onTap 处理器里静默吞掉，结构保持稳定。
       final bool canEdit = settings.loaded;
+      final bool canToggleLyricon = canEdit && settings.canToggleLyricon;
       final BasicSettingsPackageInfo info = settings.package;
       final String version = info.versionName.isEmpty
           ? basicSettingsUnknownVersion
@@ -394,19 +436,28 @@ class LiteSettingsPage extends StatelessWidget {
             value: 'AUDIO',
             onTap: onAudioSettings,
           ),
+          if (showStatusBarLyrics)
+            LiteSettingRow(
+              key: const ValueKey<String>('lite-setting-status-bar-lyrics'),
+              title: '状态栏歌词',
+              subtitle: '悬浮窗显示当前歌词',
+              value: statusBarLyricsEnabled ? '已开启' : '已关闭',
+              onTap: onStatusBarLyrics,
+            ),
           if (controller.lyriconAvailable)
             MergeSemantics(
               child: LiteSettingRow(
                 key: const ValueKey<String>('lite-setting-lyricon'),
                 title: lyriconSettingsTitle,
-                subtitle: lyriconSettingsDescription,
+                subtitle: settings.lyriconDescription,
                 value: '',
-                onTap: canEdit
+                onTap: canToggleLyricon
                     ? () => _setLyricon(context, !settings.lyriconEnabled)
                     : null,
-                control: Switch(
+                control: _LiteLyriconToggle(
+                  key: const ValueKey<String>('lite-lyricon-toggle'),
                   value: settings.lyriconEnabled,
-                  onChanged: canEdit
+                  onChanged: canToggleLyricon
                       ? (enabled) => _setLyricon(context, enabled)
                       : null,
                 ),
@@ -489,5 +540,87 @@ class LiteSettingsPage extends StatelessWidget {
     if (settings.busy) return;
     final bool ok = await settings.setLyriconEnabled(enabled);
     if (context.mounted && !ok) _failure(context);
+  }
+}
+
+/// Lite 专用的紧凑开关：沿用设置页的纸面、线框和琥珀色，不使用 Material 默认蓝色。
+class _LiteLyriconToggle extends StatelessWidget {
+  const _LiteLyriconToggle({required this.value, this.onChanged, super.key});
+
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final LitePalette palette = LitePalette.of(context);
+    final bool enabled = onChanged != null;
+    final VoidCallback? activate = enabled ? () => onChanged!(!value) : null;
+
+    return Semantics(
+      container: true,
+      button: true,
+      enabled: enabled,
+      checked: value,
+      label: lyriconSettingsTitle,
+      value: value ? '开启' : '关闭',
+      onTap: activate,
+      child: InkWell(
+        onTap: activate,
+        child: Opacity(
+          opacity: enabled ? 1 : .55,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            curve: Curves.easeOut,
+            width: 58,
+            height: 30,
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              color: value
+                  ? LitePalette.amber.withValues(alpha: .18)
+                  : palette.surface,
+              border: Border.all(
+                color: value ? LitePalette.amber : palette.line,
+                width: .8,
+              ),
+            ),
+            child: Stack(
+              fit: StackFit.expand,
+              children: <Widget>[
+                Align(
+                  alignment: value
+                      ? Alignment.centerLeft
+                      : Alignment.centerRight,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: Text(
+                      value ? 'ON' : 'OFF',
+                      style: TextStyle(
+                        color: palette.muted,
+                        fontSize: 8,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: .6,
+                      ),
+                    ),
+                  ),
+                ),
+                AnimatedAlign(
+                  alignment: value
+                      ? Alignment.centerRight
+                      : Alignment.centerLeft,
+                  duration: const Duration(milliseconds: 140),
+                  curve: Curves.easeOut,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: value ? palette.ink : palette.muted,
+                    ),
+                    child: const SizedBox(width: 22, height: 22),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }

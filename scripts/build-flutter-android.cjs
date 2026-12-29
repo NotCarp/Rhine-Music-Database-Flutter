@@ -52,13 +52,12 @@ const flutterVerbose = process.argv.includes('--silent')
 const JAVAC_MAJOR = 27;
 
 const sdk = toolchain.sdkRoot();
-// --flutter-only 不走资源准备，但同样要编译应用和 media-kit-core。
-toolchain.assertApkPlatforms(sdk);
 // CI 用 ANDROID_NDK_ROOT 钉住 30.0.16248370；本地若也显式设置，就以它为准，
 // 避免机器上装了更新 NDK 时悄悄换版本、与 CI 产物不一致。
 const ndk = process.env.ANDROID_NDK_ROOT || toolchain.ndkRoot(sdk);
 const kit = process.env.RHINE_ANDROID_QT || path.resolve('output/dependencies/qt-android');
 const hostQt = process.env.QT_ROOT_DIR || process.env.RHINE_HOST_QT || '/usr';
+const python = process.env.PYTHON || 'python3';
 
 /** 读 Qt 前缀的版本（ConfigVersionImpl 里那一行 set(PACKAGE_VERSION "x.y.z")），读不到返回空串。 */
 function qtVersion(prefix) {
@@ -358,6 +357,66 @@ function assertFile(file, message) {
     }
 }
 
+// Android 构建使用独立 pub cache：OHOS 构建会在共享 cache 上补丁 jni 的
+// Abi 映射（加入 Abi.ohos*），而标准 Flutter 3.50 的 dart:ffi 没有这些常量。
+// 这里只复制 pubspec.lock 所需的已缓存包，并在隔离副本上移除误入的 OHOS 补丁，
+// 避免全局缓存污染让 Android AOT 编译失败。
+function prepareAndroidPubCache(target, hostCache) {
+    const hosted = path.join(target, 'hosted', 'pub.dev');
+    const lockFile = path.join(root, 'pubspec.lock');
+    if (!fs.existsSync(lockFile)) {
+        return;
+    }
+    const locked = [];
+    const lockText = fs.readFileSync(lockFile, 'utf8');
+    for (const match of lockText.matchAll(
+        /^  ([a-z0-9_]+):\n(?:    .*\n)+?    version: "([^"]+)"/gm,
+    )) {
+        locked.push({ name: match[1], version: match[2] });
+    }
+    if (locked.length === 0) {
+        return;
+    }
+    const targetHosted = hosted;
+    fs.mkdirSync(targetHosted, { recursive: true });
+    const targetHashes = path.join(target, 'hosted-hashes', 'pub.dev');
+    fs.mkdirSync(targetHashes, { recursive: true });
+    const sourceHosted = hostCache ? path.join(hostCache, 'hosted', 'pub.dev') : '';
+    for (const { name, version } of locked) {
+        const destination = path.join(targetHosted, `${name}-${version}`);
+        if (!fs.existsSync(destination) && sourceHosted) {
+            const source = path.join(sourceHosted, `${name}-${version}`);
+            if (fs.existsSync(path.join(source, 'pubspec.yaml'))) {
+                fs.cpSync(source, destination, { recursive: true, dereference: true });
+            }
+            const sourceHash = path.join(
+                hostCache,
+                'hosted-hashes',
+                'pub.dev',
+                `${name}-${version}.sha256`,
+            );
+            const destinationHash = path.join(targetHashes, `${name}-${version}.sha256`);
+            if (fs.existsSync(sourceHash) && !fs.existsSync(destinationHash)) {
+                fs.copyFileSync(sourceHash, destinationHash);
+            }
+        }
+    }
+    const jniInternal = path.join(targetHosted, 'jni-1.3.0', 'lib', '_internal.dart');
+    if (fs.existsSync(jniInternal)) {
+        const before = fs.readFileSync(jniInternal, 'utf8');
+        if (/\bAbi\.ohos(?:Arm|Arm64|X64)\b/.test(before)) {
+            const after = before
+                .replace(/^[ \t]*Abi\.ohosArm: ffi\.Int32\(\),\r?\n/m, '')
+                .replace(/^[ \t]*Abi\.ohosArm64: ffi\.Int32\(\),\r?\n/m, '')
+                .replace(/^[ \t]*Abi\.ohosX64: ffi\.Int32\(\),\r?\n/m, '');
+            if (after !== before) {
+                fs.writeFileSync(jniInternal, after);
+                console.warn('  Android pub cache: 已移除 jni-1.3.0 的 OHOS ABI 补丁副本');
+            }
+        }
+    }
+}
+
 function findDeploymentSettings(directory) {
     // androiddeployqt 的 settings 只会在构建根或 Qt/ 子目录下，别递归扫整个编译树。
     const expected = 'android-RhineMusicDatabase-deployment-settings.json';
@@ -387,6 +446,13 @@ console.log(`  Qt kit     : ${kit}`);
 console.log(`  宿主 Qt    : ${hostQt}`);
 console.log(`  Flutter    : ${flutter}`);
 console.log(`  staging    : ${deployDirectory}`);
+const androidPubCache =
+    process.env.RHINE_ANDROID_PUB_CACHE || path.join(root, 'output', 'android-pub-cache');
+const hostPubCache =
+    process.env.PUB_CACHE ||
+    (process.env.HOME ? path.join(process.env.HOME, '.pub-cache') : '');
+prepareAndroidPubCache(androidPubCache, hostPubCache);
+console.log(`  pub cache  : ${androidPubCache}`);
 
 assertFile(path.join(sdk, 'platform-tools'), `Android SDK 不可用（${sdk}）。`);
 assertFile(path.join(ndk, 'source.properties'), 'Android NDK 不可用，设置 ANDROID_NDK_ROOT。');
@@ -411,6 +477,7 @@ const environment = {
     // build.gradle.kts 用它找 libs/Qt6Android.jar 与 res/values/libs.xml；
     // 统一写成绝对路径，避免 rootProject.file() 把相对路径解析到 android/ 下。
     RHINE_QT_ANDROID_DEPLOY_DIR: deployDirectory,
+    PUB_CACHE: androidPubCache,
 };
 
 if (flutterOnly) {
@@ -453,6 +520,7 @@ if (flutterOnly) {
             '-DQT_QMAKE_TARGET_MKSPEC=android-clang',
             '-DANDROID_ABI=arm64-v8a',
             '-DANDROID_PLATFORM=android-28',
+            '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON',
             `-DANDROID_NDK_ROOT=${ndk}`,
             `-DANDROID_SDK_ROOT=${sdk}`,
             `-DCMAKE_BUILD_TYPE=${buildType}`,
@@ -620,6 +688,10 @@ try {
         }
         console.log(`  versionCode ${versionCode} = pubspec +${buildNumber}（ABI 偏移已关闭）`);
     }
+
+    // 最终 APK 是唯一权威集合：Qt kit、libnode、Flick Rust、nodehost、Flutter/AAR
+    // 里的每一个 lib/**/*.so 都必须按 16 KB 页对齐。少查一层就可能把 4 KB 库带进包。
+    run(python, ['scripts/check-android-16kb.py', apk], { env: environment });
 
     console.log(
         `\nAPK: ${apk}${nativeCode ? ` (native-code ${nativeCode.join(', ')}${versionCode === null ? '' : `, versionCode ${versionCode}`})` : ''}`,

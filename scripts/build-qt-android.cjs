@@ -16,8 +16,17 @@ const root = path.resolve(__dirname, '..');
 process.chdir(root);
 
 const checkOnly = process.argv.includes('--check');
-const force = process.argv.includes('--force');
+let force = process.argv.includes('--force');
 const jobs = process.env.RHINE_BUILD_JOBS || String(Math.max(4, Math.min(8, os.cpus().length)));
+const python = process.env.PYTHON || 'python3';
+const pageSizeChecker = path.resolve('scripts/check-android-16kb.py');
+const ANDROID_16KB_LDFLAG = '-Wl,-z,max-page-size=16384';
+const androidPageSizeCMakeArgs = [
+    '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON',
+    `-DCMAKE_SHARED_LINKER_FLAGS=${ANDROID_16KB_LDFLAG}`,
+    `-DCMAKE_MODULE_LINKER_FLAGS=${ANDROID_16KB_LDFLAG}`,
+    `-DCMAKE_EXE_LINKER_FLAGS=${ANDROID_16KB_LDFLAG}`,
+];
 
 const toolchain = require('./android-toolchain.cjs');
 const {
@@ -41,8 +50,6 @@ const qtVersion = '6.12.1';
 // （NDK 头里带 __INTRODUCED_IN(28)），Qt 源码里没有条件编译，所以在 API 26 下必然编不过。
 // 因此 kit 按 28 编，应用侧的 minSdk 也一并提到 28（Android 9）。
 const androidPlatform = '28';
-// APK 的 API 37.0 不改变 Qt kit 的 Java 编译平台。
-const qtJavaCompileSdk = 'android-36';
 
 // 依赖顺序即构建顺序：qtdeclarative 的 qmlcachegen 需要 qtshadertools，qtmultimedia
 // 的 QML 插件需要 qtdeclarative，qtsvg 只提供图片插件但一同进 kit。
@@ -118,6 +125,43 @@ function moduleReady(name) {
     return fs.existsSync(path.join(kit, 'lib', 'cmake', modulePackageName(name)));
 }
 
+function listSharedLibraries(directory) {
+    const files = [];
+    if (!fs.existsSync(directory)) {
+        return files;
+    }
+    const pending = [directory];
+    while (pending.length > 0) {
+        const current = pending.pop();
+        for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+            const full = path.join(current, entry.name);
+            if (entry.isDirectory()) {
+                pending.push(full);
+            } else if (entry.isFile() && entry.name.endsWith('.so')) {
+                files.push(full);
+            }
+        }
+    }
+    return files;
+}
+
+/** 扫描整个 kit（lib、plugins、qml）：返回是否含 .so、是否全部 16 KB 对齐。 */
+function qtKit16KbStatus() {
+    const count = listSharedLibraries(kit).length;
+    if (count === 0) {
+        return { count: 0, ok: false, message: 'kit 尚无 .so' };
+    }
+    const result = spawnSync(python, [pageSizeChecker, kit], {
+        encoding: 'utf8',
+        maxBuffer: 16 << 20,
+    });
+    if (result.status === 0) {
+        return { count, ok: true, message: `${count} 个 .so 全部 16 KB 对齐` };
+    }
+    const detail = (result.stderr || result.stdout || result.error?.message || '').trim();
+    return { count, ok: false, message: detail || `检查退出码 ${result.status}` };
+}
+
 /** 读取宿主 Qt 前缀的实际版本；cmake 包缺失或格式变化时返回空串。 */
 function hostQtVersion(prefix) {
     const candidates = [
@@ -160,6 +204,10 @@ function report() {
         ]);
     }
     rows.push(['kit', kit, fs.existsSync(path.join(kit, 'lib', 'cmake', 'Qt6'))]);
+    if (fs.existsSync(path.join(kit, 'lib'))) {
+        const status = qtKit16KbStatus();
+        rows.push(['kit 16 KB ELF', status.message, status.ok]);
+    }
     console.log('Qt for Android kit 构建前置条件：');
     for (const [label, value, ok] of rows) {
         console.log(`  ${ok ? ' ok ' : 'MISS'}  ${label}: ${value}`);
@@ -413,10 +461,10 @@ function buildQtBase() {
             // 不能用 '-D变量=值'：configure 会把它塞进 QT_EXTRA_DEFINES（编译器宏），
             // 结果 CMAKE_TOOLCHAIN_FILE 根本没进缓存，CMake 就报"没指定 Android 工具链"。
             '--',
+            ...androidPageSizeCMakeArgs,
             `-DCMAKE_TOOLCHAIN_FILE=${toolchainFile}`,
             // QtPlatformAndroid.cmake 直接读缓存变量，环境变量满足不了它。
             `-DANDROID_SDK_ROOT=${sdk}`,
-            `-DQT_ANDROID_API_USED_FOR_JAVA=${qtJavaCompileSdk}`,
             // Qt 的 Android 库只支持 c++_shared，静态 STL 会在这里被直接判错。
             '-DANDROID_STL=c++_shared',
             // qtbase 要编 src/android/jar，它用 Gradle 拉 AGP 与 androidx；Qt 默认在
@@ -455,7 +503,6 @@ function buildModule(name) {
             'Ninja',
             `-DCMAKE_TOOLCHAIN_FILE=${path.join(kit, 'lib', 'cmake', 'Qt6', 'qt.toolchain.cmake')}`,
             `-DANDROID_SDK_ROOT=${sdk}`,
-            `-DQT_ANDROID_API_USED_FOR_JAVA=${qtJavaCompileSdk}`,
             '-DANDROID_STL=c++_shared',
             // qtmultimedia 的 AAudio 后端要用 API 28 的符号；其余模块照常。
             `-DANDROID_PLATFORM=${androidPlatform}`,
@@ -469,6 +516,7 @@ function buildModule(name) {
             '-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON',
             '-DQT_BUILD_EXAMPLES=OFF',
             '-DQT_BUILD_TESTS=OFF',
+            ...androidPageSizeCMakeArgs,
         ],
         { cwd: root, env: androidEnvironment() },
     );
@@ -491,6 +539,11 @@ if (checkOnly) {
             : 'qt-android patches: up to date',
     );
 } else {
+    const existing16Kb = qtKit16KbStatus();
+    if (!force && existing16Kb.count > 0 && !existing16Kb.ok) {
+        force = true;
+        console.log('16 KB ELF: 现有 Qt kit 含未对齐 .so，强制重编全部模块。');
+    }
     try {
         const patched = applyQtAndroidPatches(root);
         if (patched.length > 0) {
@@ -511,6 +564,11 @@ if (checkOnly) {
                 throw new Error(`Qt kit is incomplete, missing ${directory}`);
             }
         }
+        const alignment = qtKit16KbStatus();
+        if (!alignment.ok) {
+            throw new Error(`Qt kit 的 Android 库未通过 16 KB 页对齐检查：\n${alignment.message}`);
+        }
+        console.log(`Qt kit 16 KB ELF 检查通过：${alignment.message}`);
         console.log(`Qt for Android kit ready: ${kit} (Qt ${qtVersion})`);
     } finally {
         const reverted = restoreQtAndroidPatches(root);

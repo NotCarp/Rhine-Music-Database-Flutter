@@ -7,14 +7,12 @@ import re
 from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
-# 仅 iOS 商店渠道的原生 MusicKit 适配层需要 Swift，普通渠道仍禁止引入。
+# 仅 Apple 商店渠道的原生 MusicKit 适配层需要 Swift，普通渠道仍禁止引入。
 musickit = root / "Qt/appstore/MusicKit"
 music_sources = set(musickit.glob("*.swift"))
-ios_build_path = root / "Qt/IOS.cmake"
-ios_build = ios_build_path.read_text(encoding="utf-8") if ios_build_path.exists() else ""
-if ios_build:
-    for source in music_sources:
-        assert source.relative_to(root).as_posix() in ios_build or f"${{mk}}/{source.name}" in ios_build, source
+music_build = (root / "Qt/MusicKit.cmake").read_text(encoding="utf-8")
+for source in music_sources:
+    assert source.relative_to(root).as_posix() in music_build or f"${{mk}}/{source.name}" in music_build, source
 SKIPPED_DIRECTORIES = {
     ".git",
     ".workbuddy",
@@ -22,6 +20,7 @@ SKIPPED_DIRECTORIES = {
     "generated",
     "node_modules",
     "output",
+    "worktrees",
     "third_party",
     "vendor",
 }
@@ -88,7 +87,7 @@ assert not (root / "output/RhineNativePanel.app").exists()
 assert not (root / "output/qt-reference").exists()
 result = {
     "swift_source_files": len(music_sources),
-    "swift_compiler_required": bool(ios_build) and os.environ.get("RHINE_DISTRIBUTION") == "appstore",
+    "swift_compiler_required": os.environ.get("RHINE_DISTRIBUTION") == "appstore",
     "build_and_test_aliases_removed": True,
 }
 output = root / "output/qt-source-audit.json"

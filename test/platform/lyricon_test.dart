@@ -41,6 +41,28 @@ void main() {
   List<String> methods() => calls.map((call) => call.method).toList();
   Map songAt(int index) => calls[index].arguments as Map;
 
+  testWidgets('Lyricon probe has no side effects and fails closed', (
+    tester,
+  ) async {
+    expect(await publisher.refreshEnvironment(), isTrue);
+    expect(methods(), ['lyricon.refreshEnvironment']);
+    for (final reply in <Object?>[null, false, 1, 'true']) {
+      messenger.setMockMethodCallHandler(channel, (_) async => reply);
+      expect(await publisher.refreshEnvironment(), isFalse);
+    }
+    messenger.setMockMethodCallHandler(channel, (_) async {
+      throw PlatformException(code: 'unavailable');
+    });
+    expect(await publisher.refreshEnvironment(), isFalse);
+    final blocked = Completer<bool>();
+    messenger.setMockMethodCallHandler(channel, (_) => blocked.future);
+    final result = publisher.refreshEnvironment();
+    await tester.pump(const Duration(seconds: 4));
+    expect(await result, isFalse);
+    blocked.complete(true);
+    await tester.pump();
+  });
+
   testWidgets('media controls and lyric updates share one method channel', (
     tester,
   ) async {
@@ -96,27 +118,34 @@ void main() {
       publisher.sync(track: _track, document: doc);
       await tester.pump();
       final rows = jsonDecode(songAt(1)['document'] as String)['lines'] as List;
-      expect(rows.map((r) => r['text']), texts);
-      expect(rows.map((r) => r['translation']), texts);
+      // Dart forwards canonical rows intact (without duplicating Kotlin's field filters)
+      // while sanitizing non-JSON doubles like Infinity so jsonEncode never throws.
+      final literalRows = rows
+          .whereType<Map>()
+          .where((r) => r['text'] is String && texts.contains(r['text']))
+          .toList();
+      expect(literalRows.map((r) => r['text']), texts);
+      expect(literalRows.map((r) => r['translation']), texts);
       expect(calls, hasLength(3));
     },
   );
 
   testWidgets(
-    'metadata cannot split an emoji; invalid clocks and hostile document shapes are bounded',
+    'metadata around 512 passes through for Kotlin grapheme truncation while anti-OOM ceiling avoids splitting surrogates',
     (tester) async {
-      final long = '${'a' * 511}🎵z';
+      final near512 = '${'a' * 511}e\u0301';
+      final huge = '${'a' * 2047}🎵z';
       publisher.setEnabled(true);
       publisher.sync(
-        track: (id: long, title: long, artist: long),
+        track: (id: near512, title: huge, artist: huge),
         document: {'version': 1, 'timing': 'line', 'lines': '{"a":1}'},
         durationMs: double.nan,
         positionMs: double.infinity,
       );
       await tester.pump();
-      for (final key in ['id', 'title', 'artist']) {
-        expect(songAt(1)[key], 'a' * 511);
-      }
+      expect(songAt(1)['id'], near512);
+      expect(songAt(1)['title'], 'a' * 2047);
+      expect(songAt(1)['artist'], 'a' * 2047);
       expect(songAt(1)['document'], isNull);
       expect(songAt(1)['durationMs'], 0);
       expect(songAt(2)['positionMs'], 0);
@@ -223,8 +252,11 @@ void main() {
         positionMs: 961,
       );
       await tester.pump();
+      // Dart forwards raw canonical document + explicit extra offsetMs so Kotlin
+      // LyriconDocument performs offset projection in one place.
       final adjusted = jsonDecode(songAt(4)['document'] as String) as Map;
-      expect(adjusted['offsetMs'], 500);
+      expect(adjusted['offsetMs'], 150);
+      expect(songAt(4)['offsetMs'], 350.0);
       expect(adjusted['lines'], document['lines']);
       expect(document['offsetMs'], 150);
       publisher.sync(track: null);
@@ -244,9 +276,17 @@ void main() {
         'lyricon.setEnabled',
       ]);
       expect(calls.first.arguments, true);
-      expect(calls[2].arguments, {'playing': true, 'positionMs': 345});
-      expect(calls[5].arguments, {'playing': false, 'positionMs': 961});
-      expect(calls[6].arguments, isNull);
+      expect(calls[2].arguments, {
+        'playing': true,
+        'positionMs': 345,
+        'seq': 2,
+      });
+      expect(calls[5].arguments, {
+        'playing': false,
+        'positionMs': 961,
+        'seq': 5,
+      });
+      expect(calls[6].arguments, {'clear': true, 'seq': 6});
       expect(calls.last.arguments, false);
     },
   );
@@ -287,16 +327,19 @@ void main() {
       final json = songAt(1)['document'] as String;
       expect(json.length, lessThanOrEqualTo(512 * 1024));
       final data = jsonDecode(json) as Map;
-      expect(data['offsetMs'], -300);
+      expect(data['offsetMs'], 0);
+      expect(songAt(1)['offsetMs'], -300.0);
       expect(data.containsKey('plainText'), isFalse);
       final rows = data['lines'] as List;
       expect(rows.length, inInclusiveRange(384, 4999));
+      expect(rows.first.containsKey('raw'), isFalse);
       expect(rows.first['words'], [
         {'startMs': 0, 'endMs': 500, 'text': 'alpha '},
         {'startMs': 500, 'text': 'beta'},
       ]);
-      expect(rows[1], {'startMs': 1000, 'text': 'line'});
-      expect(rows[2], {'startMs': 1500, 'text': 'intact'});
+      expect(rows[1]['text'], 'line');
+      expect(rows[1].containsKey('translation'), isFalse);
+      expect(rows[2]['text'], 'intact');
       expect(rows.last['text'], '词' * 512);
       publisher.sync(track: _track, document: timeline('none', []));
       await tester.pump();
@@ -336,8 +379,16 @@ void main() {
           'lyricon.setSong',
           'lyricon.setPlayback',
         ]);
-        expect(songAt(2), songAt(1));
-        expect(calls.last.arguments, {'playing': false, 'positionMs': 100});
+        expect(songAt(2)['seq'], greaterThan(songAt(1)['seq'] as int));
+        expect(
+          Map.of(songAt(2))..remove('seq'),
+          Map.of(songAt(1))..remove('seq'),
+        );
+        expect(calls.last.arguments, {
+          'playing': false,
+          'positionMs': 100,
+          'seq': 3,
+        });
         expect(warnings.single, contains('setSong'));
         expect(warnings.single, isNot(contains('private lyrics')));
       } finally {
@@ -368,7 +419,11 @@ void main() {
       'lyricon.setPlayback',
     ]);
     expect(songAt(2)['id'], _next.id);
-    expect(calls.last.arguments, {'playing': false, 'positionMs': 70});
+    expect(calls.last.arguments, {
+      'playing': false,
+      'positionMs': 70,
+      'seq': 3,
+    });
   });
 
   testWidgets('late receipt after timeout cannot replace the active song', (
@@ -402,7 +457,11 @@ void main() {
       'lyricon.setPlayback',
     ]);
     expect(songAt(4)['id'], _track.id);
-    expect(calls.last.arguments, {'playing': false, 'positionMs': 270});
+    expect(calls.last.arguments, {
+      'playing': false,
+      'positionMs': 270,
+      'seq': 5,
+    });
   });
 
   testWidgets(
@@ -419,7 +478,14 @@ void main() {
       publisher.sync(track: null);
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
-      expect(calls.where((c) => c.arguments == null), hasLength(2));
+      expect(
+        calls.where(
+          (c) =>
+              c.method == 'lyricon.setSong' &&
+              (c.arguments as Map?)?['clear'] == true,
+        ),
+        hasLength(2),
+      );
       publisher.setEnabled(false);
       await tester.pump();
       await tester.pump(const Duration(minutes: 1));
@@ -449,5 +515,32 @@ void main() {
       'lyricon.setSong',
       'lyricon.setPlayback',
     ]);
+  });
+
+  testWidgets('confirmed disable resets the sequence for a new enable epoch', (
+    tester,
+  ) async {
+    publisher.setEnabled(true);
+    publisher.sync(track: _track, playing: true, positionMs: 7);
+    await tester.pump();
+
+    publisher.setEnabled(false);
+    await tester.pump();
+    final disabledIndex = calls.lastIndexWhere(
+      (call) => call.method == 'lyricon.setEnabled' && call.arguments == false,
+    );
+    expect(disabledIndex, greaterThanOrEqualTo(0));
+
+    publisher.setEnabled(true);
+    publisher.sync(track: _track, playing: true, positionMs: 9);
+    await tester.pump();
+    final epoch = calls.sublist(disabledIndex + 1);
+    expect(epoch.map((call) => call.method), [
+      'lyricon.setEnabled',
+      'lyricon.setSong',
+      'lyricon.setPlayback',
+    ]);
+    expect((epoch[1].arguments as Map)['seq'], 1);
+    expect((epoch[2].arguments as Map)['seq'], 2);
   });
 }
