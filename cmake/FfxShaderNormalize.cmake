@@ -4,7 +4,7 @@
 # m_UniquePermutations，因此同一份着色器每次输出的 #include 顺序、
 # PermutationInfo[] 顺序和 IndirectionTable 索引都会变。三块各自自洽
 # （key -> permutation 的映射不变），所以运行结果一致，但文件字节每次都不同，
-# 入库的 generated/ffx_shaders/vk 会被构建反复改写。
+# 构建缓存中的生成文件会被反复改写。
 #
 # 这里把三块一起重排到“按 hashDigest 字典序”的规范顺序，并据旧索引到新索引的
 # 映射改写 IndirectionTable。语义等价：每个 key 仍指向同一个排列。

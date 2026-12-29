@@ -307,9 +307,7 @@ void NativeApplication::initialize() {
         QFile file(AppStorage::dataDirectory() + "/session.json");
         if (file.open(QIODevice::ReadOnly) && file.size() <= 64 * 1024 * 1024) {
             const auto raw = file.readAll();
-            if (restoreSessionState(QJsonDocument::fromJson(raw).object())) {
-                m_lastSavedSession = raw;
-            }
+            restoreSessionState(QJsonDocument::fromJson(raw).object());
         }
     }
     if (music.directory && !music.archiveViewing()) {
@@ -365,7 +363,7 @@ void NativeApplication::initialize() {
     });
 #endif
 }
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
 // RHINE_STEP_PROBE=1：拆开 app->step 内部（场景采样 / HUD 绘制 / 观察与返回对象构建）。
 static double nacSampleSum = 0, nacObserveSum = 0, nacDrawSum = 0, nacRestSum = 0;
 static double nacSampleMax = 0, nacObserveMax = 0, nacDrawMax = 0, nacRestMax = 0;
@@ -374,7 +372,7 @@ static int nacFrames = 0;
 #endif
 NativeApplication::StepResult NativeApplication::stepFast(double time, double width, bool reuseScene,
                                                            double windowWidth, double trailingInset) {
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
     const bool nacProbe = qEnvironmentVariableIntValue("RHINE_STEP_PROBE") == 1;
     QElapsedTimer nacTimer;
     nacTimer.start();
@@ -402,14 +400,14 @@ NativeApplication::StepResult NativeApplication::stepFast(double time, double wi
         reuseScene = false;
     }
     const auto frame = reuseScene ? music.frame : m_scene->sample(time, true, music.current.value("kind") == "song");
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
     const double nacSampleMs = double(nacTimer.nsecsElapsed()) / 1e6;
 #endif
     if (frame.isEmpty()) {
         return {};
     }
     music.frame = frame;
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
     QElapsedTimer nacObserveClock;
     nacObserveClock.start();
 #endif
@@ -419,14 +417,14 @@ NativeApplication::StepResult NativeApplication::stepFast(double time, double wi
     if (hud.tab != "overview" && music.wantsSongDetails && frame["mode"] == "detail") {
         music.sameAlbum();
     }
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
     const double nacObserveEnd = double(nacTimer.nsecsElapsed()) / 1e6;
 #endif
     QElapsedTimer drawClock;
     if (m_scene->isProfiling()) {
         drawClock.start();
     }
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
     if (nacProbe && !drawClock.isValid()) {
         drawClock.start();
     }
@@ -438,7 +436,7 @@ NativeApplication::StepResult NativeApplication::stepFast(double time, double wi
     if (m_scene->isProfiling()) {
         m_scene->timings.hudDrawMs = drawMs;
     }
-#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#if (defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)) && !defined(Q_OS_HARMONY)
     const double nacDrawEnd = double(nacTimer.nsecsElapsed()) / 1e6;
     RhineRender::hotPathWindow().frames.fetch_add(1);
 
@@ -501,10 +499,26 @@ void NativeApplication::poll(double time, bool force) {
 void NativeApplication::mediaAction(QString action) {
     // 系统媒体控件的动作用字节面语义直达播放器：hud.action 的场景分派依赖交互帧，
     // 后台没有帧；且 hud 的 player:seek 是播放栏像素语义（值/20），不适用于会话回调。
+    static const QString seekPrefix = QStringLiteral("rhine.media.SEEK:");
     if (action == "resume" || action == "pause") {
         music.player.setPaused(action == "pause");
     } else if (action == "next" || action == "prev") {
         music.player.next(action == "next" ? 1 : -1);
+    } else if (action == "stop") {
+        music.player.stop();
+    } else if (action.startsWith("mode:")) {
+        const QString mode = action.mid(5);
+        if (mode == "shuffle:off") {
+            music.player.setMode(QStringLiteral("all"));
+        } else if (mode == "off" || mode == "all" || mode == "one" || mode == "shuffle") {
+            music.player.setMode(mode);
+        }
+    } else if (action.startsWith(seekPrefix)) {
+        const qint64 targetMs = action.mid(seekPrefix.size()).toLongLong();
+        const double duration = music.player.state.value("duration").toDouble();
+        if (targetMs >= 0 && duration > 0) {
+            music.player.seek(std::clamp(double(targetMs) / duration, 0., 1.));
+        }
     } else {
         hud.action("player:" + action);
     }

@@ -212,6 +212,7 @@ NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneAc
     m_verticalCollections =
         ArchiveKeyboard::verticalCollections(host->preference(ArchiveKeyboard::PreferenceKey));
     m_showArchiveTutorial = host->preference("archive-tutorial") != "off";
+    m_showSongId = host->preference("song-id") == "on";
     connect(host, &Host::preferenceChanged, this, [this](const QString &key, const QString &value) {
         if (key == "archive-column-key-action") {
             m_columnKeyPlays = value == "play";
@@ -220,6 +221,18 @@ NativeHud::NativeHud(Host *host, Glyphs *glyphs, MusicLibrary *music, HudSceneAc
             m_host->invalidate();
         } else if (key == "archive-tutorial") {
             m_showArchiveTutorial = value != "off";
+            m_host->invalidate();
+        } else if (key == "song-id") {
+            const bool visible = value == "on";
+            if (visible != m_showSongId) {
+                m_showSongId = visible;
+                m_detailIdRaw.clear();
+                m_detailIdCharacters.clear();
+                m_detailIdStart = 0.;
+                m_detailIdDrawn = false;
+                // 滚动标签保留旧字轮；直接移除可避免关闭后旧标识继续淡出。
+                m_rolling.erase("music-id");
+            }
             m_host->invalidate();
         }
     });
@@ -1184,7 +1197,7 @@ void NativeHud::playerAction(const QStringList &parts) {
                 suspendLyricsControls();
             }
             m_lyricsBrowse.reset();
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
             // 歌词与详情入口都应打开当前播放歌曲；歌词额外标记跟随，
             // 让 followPlayback 在唱片架总览下也愿意落到歌曲详情。
             music.followPlaybackForLyrics = lyricsMode;
@@ -1339,10 +1352,12 @@ void NativeHud::action(QString value) {
     }
     stopSettingsFlick();
     stopCompactFlick();
-#if defined(Q_OS_ANDROID) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))
+#if defined(Q_OS_ANDROID) || defined(Q_OS_HARMONY) || (defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))
     if (value == QLatin1String("app-mode:lite")) {
-#ifdef Q_OS_ANDROID
+#if defined(Q_OS_ANDROID)
         const bool saved = saveAndroidAppMode(QStringLiteral("lite"));
+#elif defined(Q_OS_HARMONY)
+        const bool saved = platformSaveAppMode(QStringLiteral("lite"));
 #else
         const bool saved = platformSaveAppMode(QStringLiteral("lite"));
 #endif
@@ -2561,7 +2576,7 @@ void NativeHud::action(QString value) {
         if (RhineRender::currentRenderMode(qEnvironmentVariable("RHINE_AA_MODE"), false).supersampling) {
             return;
         }
-        // #ifdef Q_OS_LINUX
+        // #if defined(Q_OS_LINUX) && !defined(Q_OS_HARMONY)
         // 帧生成与抗锯齿模式互不影响。**需要重启才生效**：呈现层是否接管窗口在启动时
         // 按 RHINE_FG 决定（fg=off 走 Qt 默认路径，内容帧实测高 35%）。这里仍然写入
         // 环境变量，保证设置页显示与持久化偏好一致。转换规则与 Host::setPreference
@@ -2953,7 +2968,8 @@ bool NativeHud::animating(double time) const {
     // 播放键变形期间保持出帧，否则引擎休眠会让图标停在半变形状态。
     const bool playMorphing = (m_playMorphStart >= 0 && time - m_playMorphStart < PlayMorphDuration) ||
                               m_glassPlayMotion.active(time);
-    const bool revealingId = m_detailIdDrawn && time < m_detailIdStart + DetailIdStep * m_detailIdCharacters.size();
+    const bool revealingId =
+        m_showSongId && m_detailIdDrawn && time < m_detailIdStart + DetailIdStep * m_detailIdCharacters.size();
     const bool songPageMoving = m_songPageStart >= 0 && time - m_songPageStart < SongPageDuration;
     if (songPageMoving || revealingId || marqueeActive() || m_sleepTimer.waitingForTrackEnd() || !motion.finished() ||
         !m_playerModeMotion.finished() ||
