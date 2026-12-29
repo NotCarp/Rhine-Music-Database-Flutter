@@ -1,4 +1,4 @@
-#include "Issue241AudioFixtures.h"
+#include "LocalMetadataAudioFixtures.h"
 #include "LocalMusicLibrary.h"
 #include "MusicLibrary.h"
 #include "NativeHud.h"
@@ -348,9 +348,9 @@ void checkEncodedFormats(const QString &fixtures) {
     QTemporaryDir temp;
     const QString root = temp.filePath("encoded");
     const QString storage = temp.filePath("index");
-    QVector<QPair<QString, QByteArray>> sources{{"rich24.flac", issue241Fixture("rich24.flac")},
-                                                {"id3-full.mp3", issue241Fixture("id3-full.mp3")},
-                                                {"comment-only.wav", issue241Fixture("comment-only.wav")}};
+    QVector<QPair<QString, QByteArray>> sources{{"rich24.flac", localMetadataFixture("rich24.flac")},
+                                                {"id3-full.mp3", localMetadataFixture("id3-full.mp3")},
+                                                {"comment-only.wav", localMetadataFixture("comment-only.wav")}};
     bool written = true;
     for (const auto &source : sources) {
         written &= !source.second.isEmpty() && writeBytes(root + "/" + source.first, source.second);
@@ -447,8 +447,8 @@ void checkAliasesAndInvalid(const QString &fixtures) {
     QTemporaryDir temp;
     const QString root = temp.filePath("encoded");
     const QString storage = temp.filePath("index");
-    writeBytes(root + "/tide-01.flac", issue241Fixture("tide-01.flac"));
-    writeBytes(root + "/tide-03.flac", issue241Fixture("tide-03.flac"));
+    writeBytes(root + "/tide-01.flac", localMetadataFixture("tide-01.flac"));
+    writeBytes(root + "/tide-03.flac", localMetadataFixture("tide-03.flac"));
     writeBytes(root + "/invalid.wav", malformedId3Wave());
     writeBytes(root + "/missing.wav", infoWave("Missing Values", "Missing Album", 1000));
     LocalMusicLibrary library(storage);
@@ -492,8 +492,8 @@ void checkCacheUpgrade() {
     QTemporaryDir temp;
     const QString root = temp.filePath("music");
     const QString storage = temp.filePath("storage");
-    writeBytes(root + "/rich24.flac", issue241Fixture("rich24.flac"));
-    writeBytes(root + "/id3-full.mp3", issue241Fixture("id3-full.mp3"));
+    writeBytes(root + "/rich24.flac", localMetadataFixture("rich24.flac"));
+    writeBytes(root + "/id3-full.mp3", localMetadataFixture("id3-full.mp3"));
     QJsonArray originalSongs;
     QJsonArray originalRoots;
     {
@@ -774,9 +774,9 @@ struct Rig {
 
 void checkRealFormatHud(Glyphs &glyphs) {
     begin("F4 real encoded file-info display, altered bytes and no false placeholders");
-    const QByteArray before = issue241Fixture("rich24.flac");
-    Rig rig(glyphs, {{"rich24.flac", before}, {"id3-full.mp3", issue241Fixture("id3-full.mp3")},
-                     {"comment-only.wav", issue241Fixture("comment-only.wav")}});
+    const QByteArray before = localMetadataFixture("rich24.flac");
+    Rig rig(glyphs, {{"rich24.flac", before}, {"id3-full.mp3", localMetadataFixture("id3-full.mp3")},
+                     {"comment-only.wav", localMetadataFixture("comment-only.wav")}});
     expect(rig.error.isEmpty() && rig.indexed && rig.music->local->songs().size() == 3,
            "real local files are indexed and reachable through persistent MusicLibrary", rig.error + rig.music->local->status);
     if (!rig.error.isEmpty() || !rig.indexed) {
@@ -825,7 +825,7 @@ void checkRealFormatHud(Glyphs &glyphs) {
            "MP3 unknown lossy bit depth is honestly marked unknown rather than hard-coded to 16", traceTexts(texts));
     expect(blob.contains(QStringLiteral("立体声")) && blob.contains(QStringLiteral("2018-11-03")) && blob.contains(QStringLiteral("海港音乐工作室")),
            "MP3 file info shows stereo, complete date and its own copyright", traceTexts(texts));
-    expect(mentionsFileSize(blob, issue241Fixture("id3-full.mp3").size()), "MP3 file size comes from actual encoded bytes");
+    expect(mentionsFileSize(blob, localMetadataFixture("id3-full.mp3").size()), "MP3 file size comes from actual encoded bytes");
     expect(!blob.contains(QStringLiteral("星河音乐出版集团有限公司")), "previous FLAC's copyright never leaks into MP3 file info", traceTexts(texts));
 
     rig.music->current = wav;
@@ -835,7 +835,7 @@ void checkRealFormatHud(Glyphs &glyphs) {
            QRegularExpression(QStringLiteral("48(?:\\.0+)?\\s*kHz"), QRegularExpression::CaseInsensitiveOption).match(blob).hasMatch() &&
            QRegularExpression(QStringLiteral("\\d+(?:\\.\\d+)?\\s*kbps"), QRegularExpression::CaseInsensitiveOption).match(blob).hasMatch(),
            "24-bit WAV file info shows real format, depth, channels, rate and bitrate", traceTexts(texts));
-    expect(blob.contains(QStringLiteral("2022-06-18")) && mentionsFileSize(blob, issue241Fixture("comment-only.wav").size()),
+    expect(blob.contains(QStringLiteral("2022-06-18")) && mentionsFileSize(blob, localMetadataFixture("comment-only.wav").size()),
            "WAV file info shows embedded date and actual human-readable file size", traceTexts(texts));
     expect(!blob.contains(QStringLiteral("℗")) && !blob.contains(QStringLiteral("©")) && !blob.contains(QStringLiteral("星河音乐出版集团有限公司")),
            "WAV without copyright tag does not borrow another song's copyright", traceTexts(texts));
@@ -847,8 +847,8 @@ void checkRealFormatHud(Glyphs &glyphs) {
 // 竖屏歌曲操作面板的详情正文最多显示 4 行，本地文件信息必须在这 4 行内给出关键字段。
 void checkCompactFileSummary(Glyphs &glyphs) {
     begin("F4b compact portrait song options keep the key local file facts within four lines");
-    const QByteArray before = issue241Fixture("rich24.flac");
-    Rig rig(glyphs, {{"rich24.flac", before}, {"comment-only.wav", issue241Fixture("comment-only.wav")}});
+    const QByteArray before = localMetadataFixture("rich24.flac");
+    Rig rig(glyphs, {{"rich24.flac", before}, {"comment-only.wav", localMetadataFixture("comment-only.wav")}});
     expect(rig.error.isEmpty() && rig.indexed && rig.music->local->songs().size() == 2,
            "compact fixtures are indexed through the real local provider", rig.error + rig.music->local->status);
     if (!rig.error.isEmpty() || !rig.indexed) {
@@ -895,8 +895,8 @@ void checkCompactFileSummary(Glyphs &glyphs) {
 
 void checkAggregateAndFourStates(Glyphs &glyphs) {
     begin("F5 album aggregation, four metadata states, refresh and row playback");
-    const QByteArray rich = issue241Fixture("rich24.flac");
-    Rig trio(glyphs, {{"rich24.flac", rich}, {"tide-01.flac", issue241Fixture("tide-01.flac")}, {"tide-03.flac", issue241Fixture("tide-03.flac")}});
+    const QByteArray rich = localMetadataFixture("rich24.flac");
+    Rig trio(glyphs, {{"rich24.flac", rich}, {"tide-01.flac", localMetadataFixture("tide-01.flac")}, {"tide-03.flac", localMetadataFixture("tide-03.flac")}});
     expect(trio.error.isEmpty() && trio.indexed && trio.music->local->songs().size() == 3, "three real FLAC tracks form one local album in persistent library", trio.error + trio.music->local->status);
     if (trio.error.isEmpty() && trio.indexed) {
         const QJsonArray songs = trio.music->local->songs();
@@ -1049,7 +1049,7 @@ void checkAggregateAndFourStates(Glyphs &glyphs) {
                "untagged WAV file info presents real PCM depth/mono/rate and marks unavailable text metadata unknown", info);
     }
 
-    Rig note(glyphs, {{"comment-only.wav", issue241Fixture("comment-only.wav")}});
+    Rig note(glyphs, {{"comment-only.wav", localMetadataFixture("comment-only.wav")}});
     if (note.error.isEmpty() && note.indexed) {
         note.music->current = note.song(QStringLiteral("浅湾晨雾"));
         note.music->sameAlbum();

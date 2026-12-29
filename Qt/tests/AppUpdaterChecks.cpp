@@ -180,7 +180,8 @@ int main(int argc, char **argv) {
     updater.check();
     updater.check();
     check(network.requests == 1, "duplicate checks are coalesced");
-    check(awaitIdle(updater) && updater.available(), "release check succeeds");
+    check(awaitIdle(updater) && !updater.available() && updater.status().contains("更新包"),
+          "release check succeeds without a platform asset");
     check(network.onlyMetadataRequests, "update check must only request release metadata");
     ReleasePage page;
     QDesktopServices::setUrlHandler("https", &page, "openUrl");
@@ -214,7 +215,7 @@ int main(int argc, char **argv) {
     const auto beforeLegacy = network.requests;
     AppUpdater legacy(false, nullptr, &network);
     legacy.check();
-    check(awaitIdle(legacy) && legacy.available() && network.requests == beforeLegacy + 2,
+    check(awaitIdle(legacy) && !legacy.available() && network.requests == beforeLegacy + 2,
           "legacy release falls back from absent static feed to REST API");
     network.status = 403;
     network.headers.insert("X-RateLimit-Remaining", "0");
@@ -239,7 +240,7 @@ int main(int argc, char **argv) {
     const auto beforeStatic = network.requests;
     AppUpdater staticFeed(false, nullptr, &network);
     staticFeed.check();
-    check(awaitIdle(staticFeed) && staticFeed.available() && network.requests == beforeStatic + 1,
+    check(awaitIdle(staticFeed) && !staticFeed.available() && network.requests == beforeStatic + 1,
           "static feed succeeds without an API request");
     qInfo() << "App updater regressions:" << failures << "failures";
     return failures ? 1 : 0;
